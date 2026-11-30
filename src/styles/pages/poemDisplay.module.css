@@ -1500,18 +1500,31 @@
   width: 100%;
 }
 
+.seasonalWordItem {
+  width: 100%;
+  margin-bottom: 10px;
+  text-align: left;
+}
+
+.seasonalWordItem .withEvidence {
+  width: 100%;
+}
+
 .evidenceContent {
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 8px;
   color: #ffffff;
   font-family: 'Lexend', sans-serif;
   font-weight: 500;
   font-size: 16px;
   line-height: 1.4;
+  text-align: left;
 }
 
 .evidenceToggle {
+  display: inline-block;
   color: #888;
   font-size: 1.0rem;
   transition: transform 0.2s ease-out;
@@ -1520,9 +1533,10 @@
   cursor: pointer;
 }
 
-.evidenceToggle.expanded {
+.evidenceToggleExpanded {
   transform: rotate(180deg);
 }
+
 .allusionItem {
   text-align: left;
 }
@@ -1563,7 +1577,7 @@
   transition: all 0.3s ease-out;
 }
 
-.evidencePanel.expanded {
+.evidencePanelExpanded {
   display: block;
 }
 

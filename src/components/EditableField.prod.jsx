@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useEditor, EditorContent } from '@tiptap/react';
+import { createPortal } from 'react-dom';
 import StarterKit from '@tiptap/starter-kit';
 import Underline from '@tiptap/extension-underline';
 import Highlight from '@tiptap/extension-highlight';
@@ -27,6 +28,52 @@ function getSelectedValues(value) {
   return value
     .filter(item => Array.isArray(item) && item[1])
     .map(item => item[0]);
+}
+
+function ConfirmDialog({ onBack, onConfirm, busy }) {
+  return createPortal(
+    <div className={styles.editPopupOverlay} style={{ zIndex: 10000 }} onClick={onBack}>
+      <div
+        className={styles.editPopup}
+        style={{ height: 'auto', width: 'auto' }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h4 className={styles.editPopupTitle}>Please confirm this change</h4>
+        <div className={styles.editPopupButtons}>
+          <button onClick={onBack} disabled={busy}>Back</button>
+          <button onClick={onConfirm} disabled={busy}>{busy ? 'Saving…' : 'Confirm'}</button>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+export function DeleteButton({ pnum, field, extraPayload = {}, onDeleted, title = 'Delete' }) {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const run = async () => {
+    setBusy(true);
+    try {
+      await updateScalarField(pnum, field, null, extraPayload);
+      setConfirming(false);
+      onDeleted?.();
+    } catch (e) {
+      window.alert(e.message);
+      setBusy(false);
+      setConfirming(false);
+    }
+  };
+
+  return (
+    <>
+      <button type="button" className={styles.deleteIconButton} title={title} onClick={() => setConfirming(true)}>
+        ✕
+      </button>
+      {confirming && <ConfirmDialog busy={busy} onBack={() => setConfirming(false)} onConfirm={run} />}
+    </>
+  );
 }
 
 const BLOCK_OPTIONS = [
@@ -215,10 +262,6 @@ export default function EditableField({
   };
 
   const handleSave = async () => {
-    if (required && isEmptyDraft()) {
-      window.alert(`Please enter a ${label.toLowerCase()}.`);
-      return;
-    }
 
     setSaving(true);
     setError(null);
@@ -367,31 +410,21 @@ export default function EditableField({
                   Cancel
                 </button>
 
-                <button onClick={() => setshowconfirm(true)} disabled={saving}>
+                <button
+                  onClick={() => {
+                    if (required && isEmptyDraft()) {
+                      window.alert(`Please enter a ${label.toLowerCase()}.`);
+                      return;
+                    }
+                    setshowconfirm(true);
+                  }}
+                  disabled={saving}
+                >
                   Save
                 </button>
-                {showconfirm && (
-                  <div
-                    className={styles.editPopupOverlay}
-                    style={{ zIndex: 1100 }}   /* above the edit popup; adjust to your CSS */
-                    onClick={() => setshowconfirm(false)}
-                  >
-                    <div
-                      className={styles.editPopup}
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <h4 className={styles.editPopupTitle}>Please confirm this change</h4>
-                      <div className={styles.editPopupButtons}>
-                        <button onClick={() => setshowconfirm(false)} disabled={saving}>
-                          Back
-                        </button>
-                        <button onClick={handleSave} disabled={saving}>
-                          {saving ? 'Saving…' : 'Confirm'}
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
+                  {showconfirm && (
+                    <ConfirmDialog busy={saving} onBack={() => setshowconfirm(false)} onConfirm={handleSave} />
+                  )}
               </div>
             </div>
           </Rnd>

@@ -946,79 +946,79 @@ const PoemDisplay = ({ poemData }) => {
 
                     <div className={`${styles.gridBox} ${styles.spokenBox}`}>
                         <div className={styles.spokenContainer}>
-                                    { isAdmin ? (
-                                        
-                                        <EditableField
-                                            pnum={poemState.poemId}
-                                            field='spokenwritten'
-                                            value={spokenwritten}
-                                            label="Spoken Written"
-                                            multisel={true}
-                                            multiselOptions={[
-                                                'Spoken',
-                                                'Written'
-                                            ]}
-                                            onSaved={(field, newValue) => {
-                                            setPoemState(prev => ({
-                                                ...prev,
-                                                spoken: String(newValue.includes('Spoken')),
-                                                written: String(newValue.includes('Written')),
-                                            }));
-                                            localStorage.removeItem(`poem_${chapter}_${number}`);
-                                            localStorage.removeItem(`poem_${chapter}_${number}_time`);
-                                            }}
-                                        >
+                            { isAdmin ? (
+                                
+                                <EditableField
+                                    pnum={poemState.poemId}
+                                    field='spokenwritten'
+                                    value={spokenwritten}
+                                    label="Spoken Written"
+                                    multisel={true}
+                                    multiselOptions={[
+                                        'Spoken',
+                                        'Written'
+                                    ]}
+                                    onSaved={(field, newValue) => {
+                                    setPoemState(prev => ({
+                                        ...prev,
+                                        spoken: String(newValue.includes('Spoken')),
+                                        written: String(newValue.includes('Written')),
+                                    }));
+                                    localStorage.removeItem(`poem_${chapter}_${number}`);
+                                    localStorage.removeItem(`poem_${chapter}_${number}_time`);
+                                    }}
+                                >
+                                <>
+                                    {/* no data shown if no data is available */}
+                                    {poemState.spoken && (
                                         <>
-                                            {/* no data shown if no data is available */}
-                                            {poemState.spoken && (
-                                                <>
-                                                    {poemState.spoken === 'false' ? (
-                                                        <span className={styles.crossedOut}>spoken</span> 
-                                                    ) : (
-                                                        <span>spoken</span>
-                                                    )}
-                                                </>
-                                            )}
-
-                                            {(poemState.spoken || poemState.written) && <br/>}
-
-                                            {poemState.written && (
-                                                <>
-                                                    {poemState.written === 'false' ? (
-                                                        <span className={styles.crossedOut}>written</span> 
-                                                    ) : (
-                                                        <span>written</span>
-                                                    )}
-                                                </>
-                                            )}
-                                        </>
-                                        </EditableField>
-                                    ) : (
-                                        <>
-                                            {/* no data shown if no data is available */}
-                                            {poemState.spoken && (
-                                                <>
-                                                    {poemState.spoken === 'false' ? (
-                                                        <span className={styles.crossedOut}>spoken</span> 
-                                                    ) : (
-                                                        <span>spoken</span>
-                                                    )}
-                                                </>
-                                            )}
-
-                                            {(poemState.spoken || poemState.written) && <br/>}
-
-                                            {poemState.written && (
-                                                <>
-                                                    {poemState.written === 'false' ? (
-                                                        <span className={styles.crossedOut}>written</span> 
-                                                    ) : (
-                                                        <span>written</span>
-                                                    )}
-                                                </>
+                                            {poemState.spoken === 'false' ? (
+                                                <span className={styles.crossedOut}>spoken</span> 
+                                            ) : (
+                                                <span>spoken</span>
                                             )}
                                         </>
                                     )}
+
+                                    {(poemState.spoken || poemState.written) && <br/>}
+
+                                    {poemState.written && (
+                                        <>
+                                            {poemState.written === 'false' ? (
+                                                <span className={styles.crossedOut}>written</span> 
+                                            ) : (
+                                                <span>written</span>
+                                            )}
+                                        </>
+                                    )}
+                                </>
+                                </EditableField>
+                            ) : (
+                                <>
+                                    {/* no data shown if no data is available */}
+                                    {poemState.spoken && (
+                                        <>
+                                            {poemState.spoken === 'false' ? (
+                                                <span className={styles.crossedOut}>spoken</span> 
+                                            ) : (
+                                                <span>spoken</span>
+                                            )}
+                                        </>
+                                    )}
+
+                                    {(poemState.spoken || poemState.written) && <br/>}
+
+                                    {poemState.written && (
+                                        <>
+                                            {poemState.written === 'false' ? (
+                                                <span className={styles.crossedOut}>written</span> 
+                                            ) : (
+                                                <span>written</span>
+                                            )}
+                                        </>
+                                    )}
+                                </>
+                            )}
                         </div>
                     </div>
 
@@ -1667,10 +1667,43 @@ const PoemDisplay = ({ poemData }) => {
                                             <EvidenceDropdown 
                                                 content={
                                                     <>
-                                                        {poemState.spoken === 'true'  && <FormatContent content={ 'Is spoken' } />}
-                                                        {poemState.written === 'true'  && <FormatContent content={ 'Is written' } />}
+                                                    { isAdmin ? (
+                                                        <EditableField
+                                                            pnum={poemState.poemId}
+                                                            field='spokenwritten'
+                                                            value={spokenwritten}
+                                                            label="Spoken Written"
+                                                            multisel={true}
+                                                            multiselOptions={[
+                                                                'Spoken',
+                                                                'Written'
+                                                            ]}
+                                                            onSaved={(field, newValue) => {
+                                                            setPoemState(prev => ({
+                                                                ...prev,
+                                                                spoken: String(newValue.includes('Spoken')),
+                                                                written: String(newValue.includes('Written')),
+                                                            }));
+                                                            localStorage.removeItem(`poem_${chapter}_${number}`);
+                                                            localStorage.removeItem(`poem_${chapter}_${number}_time`);
+                                                            }}
+                                                        >
+                                                        <>
+                                                            {/* no data shown if no data is available */}
+                                                            {poemState.spoken === 'true'  && <FormatContent content={ 'Is spoken' } />}
+                                                            {poemState.written === 'true'  && <FormatContent content={ 'Is written' } />}
+                                                        </>
+                                                        </EditableField>
+                                                    ) : (
+                                                        <>
+                                                            {/* no data shown if no data is available */}
+                                                            {poemState.spoken === 'true'  && <FormatContent content={ 'Is spoken' } />}
+                                                            {poemState.written === 'true'  && <FormatContent content={ 'Is written' } />}
+                                                        </>
+                                                    )}
                                                     </>
                                                 }
+
                                                 evidence = { isAdmin ? (
                                                     <EditableField
                                                         pnum={poemState.poemId}
@@ -2024,15 +2057,17 @@ const PoemDisplay = ({ poemData }) => {
                                         ))}
                                     </div>
                                 )}
-                                {poemState.furtherReadings && poemState.furtherReadings.length > 0 && (
-                                    <div className={styles.detailItem}>
-                                        <h3>FURTHER READING</h3>
-                                        {poemState.furtherReadings.map((furtherReading, idx) => (
-                                            <p key={idx}>{<FormatContent content={`${furtherReading.title}`}/>}</p>
-                                        ))}
-                                    </div>
-                                )}
-            
+
+ {poemState.furtherReadings && poemState.furtherReadings.length > 0 && (
+    <div className={styles.detailItem}>
+        <h3>FURTHER READING</h3>
+        {poemState.furtherReadings.map((furtherReading, idx) => (
+            <p key={idx} className={styles.readingText}>
+                {furtherReading.title}
+            </p>
+        ))}
+    </div>
+)}
                                     <div className={styles.contributorsSection}>
                                         <h3>CONTRIBUTORS</h3>
                                         <ContributorView
