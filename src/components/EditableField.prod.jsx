@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useEditor, EditorContent } from '@tiptap/react';
+import { createPortal } from 'react-dom';
 import StarterKit from '@tiptap/starter-kit';
 import Underline from '@tiptap/extension-underline';
 import Highlight from '@tiptap/extension-highlight';
@@ -8,6 +9,7 @@ import Subscript from '@tiptap/extension-subscript';
 import Superscript from '@tiptap/extension-superscript';
 import TextAlign from '@tiptap/extension-text-align';
 import Placeholder from '@tiptap/extension-placeholder';
+import { Rnd } from 'react-rnd';
 import {
   Undo2, Redo2, List, ListOrdered, Quote, Code2,
   Bold, Italic, Strikethrough, Underline as UnderlineIcon,
@@ -26,6 +28,52 @@ function getSelectedValues(value) {
   return value
     .filter(item => Array.isArray(item) && item[1])
     .map(item => item[0]);
+}
+
+function ConfirmDialog({ onBack, onConfirm, busy }) {
+  return createPortal(
+    <div className={styles.editPopupOverlay} style={{ zIndex: 10000 }} onClick={onBack}>
+      <div
+        className={styles.editPopup}
+        style={{ height: 'auto', width: 'auto' }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h4 className={styles.editPopupTitle}>Please confirm this change</h4>
+        <div className={styles.editPopupButtons}>
+          <button onClick={onBack} disabled={busy}>Back</button>
+          <button onClick={onConfirm} disabled={busy}>{busy ? 'Saving…' : 'Confirm'}</button>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+export function DeleteButton({ pnum, field, extraPayload = {}, onDeleted, title = 'Delete' }) {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const run = async () => {
+    setBusy(true);
+    try {
+      await updateScalarField(pnum, field, null, extraPayload);
+      setConfirming(false);
+      onDeleted?.();
+    } catch (e) {
+      window.alert(e.message);
+      setBusy(false);
+      setConfirming(false);
+    }
+  };
+
+  return (
+    <>
+      <button type="button" className={styles.deleteIconButton} title={title} onClick={() => setConfirming(true)}>
+        ✕
+      </button>
+      {confirming && <ConfirmDialog busy={busy} onBack={() => setConfirming(false)} onConfirm={run} />}
+    </>
+  );
 }
 
 const BLOCK_OPTIONS = [
@@ -184,6 +232,7 @@ export default function EditableField({
   datalistOptions = false,
   multisel = false,
   options = false,
+  required = false,
   inputType = 'text',
   extraPayload = {},
   children
@@ -213,9 +262,10 @@ export default function EditableField({
   };
 
   const handleSave = async () => {
+
     setSaving(true);
     setError(null);
-  console.log('DEBUG handleSave — field:', field, 'extraPayload:', extraPayload);
+    console.log('DEBUG handleSave — field:', field, 'extraPayload:', extraPayload);
 
     try {
       await updateScalarField(pnum, field, draft, extraPayload);
@@ -228,6 +278,12 @@ export default function EditableField({
       setSaving(false);
       setshowconfirm(false);
     }
+  };
+
+  const isEmptyDraft = () => {
+    if (Array.isArray(draft)) return draft.length === 0;
+    const plain = String(draft ?? '').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').trim();
+    return plain === '';
   };
 
   const handleCancel = () => {
@@ -249,128 +305,131 @@ export default function EditableField({
       {isOpen && (
         <div
           className={styles.editPopupOverlay}
-          onClick={handleCancel}
+          onClick={(e) => { if (e.target === e.currentTarget) handleCancel(); }}
         >
-          <div
-            className={styles.editPopup}
-            style={isRichText ? { width: 560, maxWidth: '90vw' } : undefined}
-            onClick={(e) => e.stopPropagation()}
+          <Rnd
+            default={{
+              x: Math.max(0, window.innerWidth / 2 - (isRichText ? 280 : 200)),
+              y: Math.max(0, window.innerHeight / 2 - 220),
+              width: isRichText ? 560 : 400,
+              height: isRichText ? 420 : 'auto'
+            }}
+            minWidth={320}
+            minHeight={200}
+            bounds="window"
+            dragHandleClassName="popup-drag-handle"
+            enableUserSelectHack={false}
           >
-            <h4 className={styles.editPopupTitle}>
-              Edit {label}
-            </h4>
+            <div className={styles.editPopup} style={{ width: '100%', height: '100%' }}>
+              <h4
+                className={`${styles.editPopupTitle} popup-drag-handle`}
+                style={{ cursor: 'move' }}
+              >
+                {label}
+              </h4>
 
-            {datalistOptions ? (
-              <>
+              {datalistOptions ? (
+                <>
+                  <input
+                    list={`${field}-datalist`}
+                    value={draft}
+                    onChange={(e) => setDraft(e.target.value)}
+                    autoFocus
+                  />
+
+                  <datalist id={`${field}-datalist`}>
+                    {datalistOptions.map(name => (
+                      <option
+                        key={name}
+                        value={name}
+                      />
+                    ))}
+                  </datalist>
+                </>
+              ) : options ? (
+                <select
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  autoFocus
+                >
+                  <option value="">— none —</option>
+
+                  {options.map(opt => (
+                    <option
+                      key={opt}
+                      value={opt}
+                    >
+                      {opt}
+                    </option>
+                  ))}
+                </select>
+              ) : multisel ? (
+                <div className={styles.optionList}>
+                  {multiselOptions.map(opt => (
+                    <div
+                      key={opt}
+                      className={`${styles.optionItem} ${draft.includes(opt) ? styles.optionSelected : ''}`}
+                      onClick={() => {
+                        setDraft(prev =>
+                          prev.includes(opt)
+                            ? prev.filter(o => o !== opt)
+                            : [...prev, opt]
+                        );
+                      }}
+                    >
+                      {opt.toUpperCase()}
+                    </div>
+                  ))}
+                </div>
+              ) : isRichText ? (
+                <TiptapEditor
+                  content={draft}
+                  placeholder={placeholder}
+                  onChange={(html) => setDraft(html)}
+                />
+              ) : (
                 <input
-                  list={`${field}-datalist`}
+                  type={inputType}
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   autoFocus
                 />
-
-                <datalist id={`${field}-datalist`}>
-                  {datalistOptions.map(name => (
-                    <option
-                      key={name}
-                      value={name}
-                    />
-                  ))}
-                </datalist>
-              </>
-            ) : options ? (
-              <select
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                autoFocus
-              >
-                <option value="">— none —</option>
-
-                {options.map(opt => (
-                  <option
-                    key={opt}
-                    value={opt}
-                  >
-                    {opt}
-                  </option>
-                ))}
-              </select>
-            ) : multisel ? (
-              <div className={styles.optionList}>
-                {multiselOptions.map(opt => (
-                  <div
-                    key={opt}
-                    className={`${styles.optionItem} ${draft.includes(opt) ? styles.optionSelected : ''}`}
-                    onClick={() => {
-                      setDraft(prev =>
-                        prev.includes(opt)
-                          ? prev.filter(o => o !== opt)
-                          : [...prev, opt]
-                      );
-                    }}
-                  >
-                    {opt.toUpperCase()}
-                  </div>
-                ))}
-              </div>
-            ) : isRichText ? (
-              <TiptapEditor
-                content={draft}
-                placeholder={placeholder}
-                onChange={(html) => setDraft(html)}
-              />
-            ) : (
-              <input
-                type={inputType}
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                autoFocus
-              />
-            )}
-
-            {error && (
-              <p className={styles.editError}>
-                {error}
-              </p>
-            )}
-
-            <div className={styles.editPopupButtons}>
-              <button
-                onClick={handleCancel}
-                disabled={saving}
-              >
-                Cancel
-              </button>
-
-              <button onClick={() => setshowconfirm(true)} disabled={saving}>
-                Save
-              </button>
-              {showconfirm && (
-                <div
-                  className={styles.editPopupOverlay}
-                  style={{ zIndex: 1100 }}   /* above the edit popup; adjust to your CSS */
-                  onClick={() => setshowconfirm(false)}
-                >
-                  <div
-                    className={styles.editPopup}
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <h4 className={styles.editPopupTitle}>Please confirm this change</h4>
-                    <div className={styles.editPopupButtons}>
-                      <button onClick={() => setshowconfirm(false)} disabled={saving}>
-                        Back
-                      </button>
-                      <button onClick={handleSave} disabled={saving}>
-                        {saving ? 'Saving…' : 'Confirm'}
-                      </button>
-                    </div>
-                  </div>
-                </div>
               )}
+
+              {error && (
+                <p className={styles.editError}>
+                  {error}
+                </p>
+              )}
+
+              <div className={styles.editPopupButtons}>
+                <button
+                  onClick={handleCancel}
+                  disabled={saving}
+                >
+                  Cancel
+                </button>
+
+                <button
+                  onClick={() => {
+                    if (required && isEmptyDraft()) {
+                      window.alert(`Please enter a ${label.toLowerCase()}.`);
+                      return;
+                    }
+                    setshowconfirm(true);
+                  }}
+                  disabled={saving}
+                >
+                  Save
+                </button>
+                  {showconfirm && (
+                    <ConfirmDialog busy={saving} onBack={() => setshowconfirm(false)} onConfirm={handleSave} />
+                  )}
+              </div>
             </div>
-          </div>
+          </Rnd>
         </div>
       )}
     </>
-  );
+  ); 
 }

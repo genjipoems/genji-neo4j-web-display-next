@@ -11,8 +11,9 @@ import TransDisplay from '../components/TranslationDisplay.prod'
 import PoemNavigation from './PoemNavigation.prod';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { faCheckCircle, faCircle, faInfoCircle } from '@fortawesome/free-solid-svg-icons';
-import EditableField from './EditableField.prod';
+import EditableField, {DeleteButton} from './EditableField.prod';
 import { useIsAdmin } from '../hooks/useAuth';
+import { updateScalarField } from './PoemEditApi.prod';
 
 function FormatTime(dtObj) {
     if (!dtObj) {
@@ -40,6 +41,7 @@ function FormatTime(dtObj) {
     }
 }
 
+// New rows have a shape the page can't predict, so refetch instead of patching state
 const EvidenceDropdown = ({ content, evidence }) => {
     const [isExpanded, setIsExpanded] = useState(false);
 
@@ -65,11 +67,11 @@ const EvidenceDropdown = ({ content, evidence }) => {
                 ) : (
                     content
                 )}
-                <span className={`${styles.evidenceToggle} ${isExpanded ? styles.expanded : ''}`} onClick={() => setIsExpanded(!isExpanded)}>
+                <span className={`${styles.evidenceToggle} ${isExpanded ? styles.evidenceToggleExpanded : ''}`} onClick={() => setIsExpanded(!isExpanded)}>
                     ▼
                 </span>
             </div>
-            <div className={`${styles.evidencePanel} ${isExpanded ? styles.expanded : ''}`}>
+            <div className={`${styles.evidencePanel} ${isExpanded ? styles.evidencePanelExpanded : ''}`}>
                 {typeof evidence === 'string' ? (
                     <FormatContent content={evidence} />
                 ) : (
@@ -132,6 +134,14 @@ function dataBySlot(slotNames, backendData) {
     });
 }
 
+const toEditorHtml = (t) => {
+    const s = String(t ?? '');
+    if (!s) return '';
+    if (/<\/?[a-z][\s\S]*>/i.test(s)) return s; // already HTML
+    const esc = s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    return `<p>${esc.replace(/\n/g, '<br>')}</p>`;
+};
+
 const PoemDisplay = ({ poemData }) => {
     const { isAdmin, isLoading } = useIsAdmin();
     const [availableCharacters, setAvailableCharacters] = useState([]);
@@ -140,13 +150,7 @@ const PoemDisplay = ({ poemData }) => {
         speaker: [],
         addressee: [],
         JPRM: [],
-        trans: {
-            Waley: 'N/A',
-            Seidensticker: 'N/A',
-            Tyler: 'N/A',
-            Washburn: 'N/A',
-            Cranston: 'N/A'
-        },
+        trans: {},
         source: [],
         relWithEvidence: [],
         tag: [],
@@ -210,6 +214,33 @@ const PoemDisplay = ({ poemData }) => {
     };
     
     const chapter_name = chapterNames[chapter];
+    
+    const reloadPoem = () => { clearPoemCache(); setRefreshTrigger(v => v + 1); };
+
+    const [availableSources, setAvailableSources] = useState([]);
+    const [availablePeople, setAvailablePeople] = useState([]);
+
+    useEffect(() => {
+        if (!isAdmin) return;
+        fetch('/api/poems/edit_poem/edit_sources')
+            .then(res => res.json())
+            .then(list => setAvailableSources(Array.isArray(list) ? list : []))
+            .catch(() => setAvailableSources([]));
+    }, [isAdmin]);
+
+    useEffect(() => {
+        if (!isAdmin) return;
+        fetch('/api/poems/edit_poem/edit_people')
+            .then(res => res.json())
+            .then(list => setAvailablePeople(Array.isArray(list) ? list : []))
+            .catch(() => setAvailablePeople([]));
+    }, [isAdmin]);
+
+    const removeTranslation = async (name) => {
+        const result = await updateScalarField(poemState.poemId, 'deleteTranslation', null, { translator: name });
+        saveTranslation(name, '');                  // removes the card
+        if (result?.translatorDeleted) loadTranslators();   // removes them from the dropdown
+    };
 
     const RecipientSlots = ({ title, names, data }) => {
         const slots = names.map((_, i) => i);
@@ -367,19 +398,11 @@ const PoemDisplay = ({ poemData }) => {
                 // form addressee set
                 let addressee = [...new Set(exchange.map(e => e.end.properties.name))];
 
-                // translation data
-                let translations = {
-                    Waley: 'N/A',
-                    Seidensticker: 'N/A',
-                    Tyler: 'N/A',
-                    Washburn: 'N/A',
-                    Cranston: 'N/A'
-                };
-                
+                let translations = {};
                 transTemp.forEach(e => {
-                    translations[e[0]] = e[0] !== 'Waley' ? e[1] : [e[1], e[2]]; // Waley has extra data of page num
+                    translations[e[0]] = e[1];
                 });
-                
+
                 // allusion data
                 let src_obj = [];
                 let index = 0;
@@ -423,18 +446,18 @@ const PoemDisplay = ({ poemData }) => {
                     return; // avoid creating another duplicate
                 } else {
                     const obj = {
-                    id: index,
-                    honka: honkaKey,
-                    source: formattedSource,   
-                    romaji: e[2],
-                    poet: e[3],
-                    order: '',                 
-                    translation: [[e[5], e[6]]],
-                    notes: e[7],
-                    sourceList: []//just a helper array
+                        id: index,
+                        honka: honkaKey,
+                        source: formattedSource,
+                        romaji: e[2],
+                        poet: e[3],
+                        order: '',
+                        translation: [[e[5], e[6]]],
+                        notes: e[7],
+                        sourceList: [],
+                        entries: rawTitle ? [{ title: rawTitle, order: rawOrder }] : [],
                     };
                     if (formattedSource) obj.sourceList.push(formattedSource);
-                    entries: rawTitle ? [{ title: rawTitle, order: rawOrder }] : [],
                     src_obj.push(obj);
                     entered_honka.push(honkaKey);
                     index++;
@@ -546,6 +569,33 @@ const PoemDisplay = ({ poemData }) => {
         localStorage.removeItem(`poem_${chapter}_${number}_time`);
     };
 
+    const [translators, setTranslators] = useState([]);
+    const [userTranslationRefresh, setUserTranslationRefresh] = useState(0);
+
+    const loadTranslators = () =>
+        fetch('/api/poems/edit_poem/edit_translators')
+            .then(res => res.json())
+            .then(setTranslators)
+            .catch(err => {
+                console.error('Error loading translators:', err);
+                setTranslators([]);
+            });
+
+    useEffect(() => { loadTranslators(); }, []);
+
+    // tolerant of stale cached shapes ('N/A' strings, Waley's [text, page] array)
+    const getTransText = (name) => {
+        const v = poemState.trans?.[name];
+        const s = Array.isArray(v) ? v[0] : v;
+        return typeof s === 'string' && s !== 'N/A' ? s : '';
+    };
+
+    const saveTranslation = (name, newValue) => {
+        const clean = stripP(newValue) ? newValue : '';
+        setPoemState(prev => ({ ...prev, trans: { ...prev.trans, [name]: clean } }));
+        clearPoemCache();
+    };
+
     // EditableField's onSaved receives Tiptap HTML; plain fields should be stored in state as text
     const stripP = (h) => String(h ?? '').replace(/<\/p>\s*<p>/g, '\n').replace(/<[^>]+>/g, '').trim();
 
@@ -556,7 +606,7 @@ const PoemDisplay = ({ poemData }) => {
         }));
     };
 
-    const renderAllusionField = ({ source, idx, field, label, stateKey }) => {
+    const renderAllusionField = ({ source, idx, field, label, stateKey, datalistOptions, keepHtml = false }) => {
         const raw = source[stateKey];
         if (!isAdmin) return raw ? <FormatContent content={raw} /> : null;
 
@@ -565,18 +615,62 @@ const PoemDisplay = ({ poemData }) => {
                 pnum={poemState.poemId}
                 extraPayload={{ honka: source.honka }}
                 field={field}
-                value={raw}
+                value={datalistOptions ? (raw ?? '') : toEditorHtml(raw)}
                 label={label}
+                datalistOptions={datalistOptions}
                 onSaved={(f, newValue) => {
                     const plain = stripP(newValue);
+                    const stored = keepHtml ? (plain ? newValue : '') : plain;
                     updateAllusion(idx, {
-                        [stateKey]: stateKey === 'honka' ? plain.replace(/\s+/g, ' ') : plain,
+                        [stateKey]: stateKey === 'honka' ? stored.replace(/\s+/g, ' ') : stored,
                     });
                     clearPoemCache();
                 }}
             >
-                {raw ? <FormatContent content={raw} /> : <em>(empty)</em>}
+                {stripP(raw)
+                    ? <FormatContent content={raw} />
+                    : <em className={styles.addPrompt} style={{ opacity: 0.6 }}>+ add {label.toLowerCase()}</em>}
             </EditableField>
+        );
+    };
+
+    // Editable (admin) or read-only (everyone else) view of a plain scalar field
+    // stored directly on poemState[stateKey]. For admins, an empty value shows a
+    // "+ Add ..." prompt so the field can be filled in. Non-admins get nothing
+    // when the field is empty.
+    const renderScalarField = ({ field, label, stateKey }) => {
+        const raw = poemState[stateKey];
+        if (!isAdmin) return raw ? <FormatContent content={raw} /> : null;
+
+        return (
+            <EditableField
+                pnum={poemState.poemId}
+                field={field}
+                value={toEditorHtml(raw)}
+                label={label}
+                onSaved={(f, newValue) => {
+                    // Tiptap returns "<p></p>" when cleared; store '' so the add prompt returns
+                    setPoemState(prev => ({ ...prev, [stateKey]: stripP(newValue) ? newValue : '' }));
+                    clearPoemCache();
+                }}
+            >
+                {Boolean(stripP(raw))
+                    ? <FormatContent content={raw} />
+                    : <em className={styles.addPrompt} style={{ opacity: 0.6 }}>+ Add {label.toLowerCase()}</em>}
+            </EditableField>
+        );
+    };
+
+    // Same as renderScalarField, wrapped in a titled "detailItem" block for the
+    // More Details panel. Hidden entirely for non-admins when there's no data.
+    const renderScalarDetail = ({ title, ...fieldProps }) => {
+        if (!poemState[fieldProps.stateKey] && !isAdmin) return null;
+
+        return (
+            <div className={styles.detailItem}>
+                <h3>{title}</h3>
+                {renderScalarField(fieldProps)}
+            </div>
         );
     };
 
@@ -626,6 +720,19 @@ const PoemDisplay = ({ poemData }) => {
         );
     };
 
+    const [allPoems, setAllPoems] = useState([]);
+
+    useEffect(() => {
+        if (!isAdmin) return;
+        fetch('/api/poems/edit_poem/edit_poems')
+            .then(res => res.json())
+            .then(list => setAllPoems(Array.isArray(list) ? list : []))
+            .catch(err => {
+                console.error('Error loading poems:', err);
+                setAllPoems([]);
+            });
+    }, [isAdmin]);
+
     if (poemState.isLoading) {
         return <div className={styles.loadingContainer}>Loading poem...</div>;
     }
@@ -659,6 +766,12 @@ const PoemDisplay = ({ poemData }) => {
     (Array.isArray(poemState.furtherReadings) && poemState.furtherReadings.length > 0) ||
     poemState.handwritingDescription
     );
+
+    // For admins, every panel contains editable add-prompts, so none should look "empty"
+    const showEmptyContext = !hasContext && !isAdmin;
+    const showEmptySummary = !hasSummary && !isAdmin;
+    const showEmptyCommentary = !hasCommentary && !isAdmin;
+    const showEmptyDetails = !hasDetails && !isAdmin;
 
     return (
         <div className={styles.poemPageContainer}>
@@ -859,79 +972,79 @@ const PoemDisplay = ({ poemData }) => {
 
                     <div className={`${styles.gridBox} ${styles.spokenBox}`}>
                         <div className={styles.spokenContainer}>
-                                    { isAdmin ? (
-                                        
-                                        <EditableField
-                                            pnum={poemState.poemId}
-                                            field='spokenwritten'
-                                            value={spokenwritten}
-                                            label="Spoken Written"
-                                            multisel={true}
-                                            multiselOptions={[
-                                                'Spoken',
-                                                'Written'
-                                            ]}
-                                            onSaved={(field, newValue) => {
-                                            setPoemState(prev => ({
-                                                ...prev,
-                                                spoken: String(newValue.includes('Spoken')),
-                                                written: String(newValue.includes('Written')),
-                                            }));
-                                            localStorage.removeItem(`poem_${chapter}_${number}`);
-                                            localStorage.removeItem(`poem_${chapter}_${number}_time`);
-                                            }}
-                                        >
+                            { isAdmin ? (
+                                
+                                <EditableField
+                                    pnum={poemState.poemId}
+                                    field='spokenwritten'
+                                    value={spokenwritten}
+                                    label="Spoken Written"
+                                    multisel={true}
+                                    multiselOptions={[
+                                        'Spoken',
+                                        'Written'
+                                    ]}
+                                    onSaved={(field, newValue) => {
+                                    setPoemState(prev => ({
+                                        ...prev,
+                                        spoken: String(newValue.includes('Spoken')),
+                                        written: String(newValue.includes('Written')),
+                                    }));
+                                    localStorage.removeItem(`poem_${chapter}_${number}`);
+                                    localStorage.removeItem(`poem_${chapter}_${number}_time`);
+                                    }}
+                                >
+                                <>
+                                    {/* no data shown if no data is available */}
+                                    {poemState.spoken && (
                                         <>
-                                            {/* no data shown if no data is available */}
-                                            {poemState.spoken && (
-                                                <>
-                                                    {poemState.spoken === 'false' ? (
-                                                        <span className={styles.crossedOut}>spoken</span> 
-                                                    ) : (
-                                                        <span>spoken</span>
-                                                    )}
-                                                </>
-                                            )}
-
-                                            {(poemState.spoken || poemState.written) && <br/>}
-
-                                            {poemState.written && (
-                                                <>
-                                                    {poemState.written === 'false' ? (
-                                                        <span className={styles.crossedOut}>written</span> 
-                                                    ) : (
-                                                        <span>written</span>
-                                                    )}
-                                                </>
-                                            )}
-                                        </>
-                                        </EditableField>
-                                    ) : (
-                                        <>
-                                            {/* no data shown if no data is available */}
-                                            {poemState.spoken && (
-                                                <>
-                                                    {poemState.spoken === 'false' ? (
-                                                        <span className={styles.crossedOut}>spoken</span> 
-                                                    ) : (
-                                                        <span>spoken</span>
-                                                    )}
-                                                </>
-                                            )}
-
-                                            {(poemState.spoken || poemState.written) && <br/>}
-
-                                            {poemState.written && (
-                                                <>
-                                                    {poemState.written === 'false' ? (
-                                                        <span className={styles.crossedOut}>written</span> 
-                                                    ) : (
-                                                        <span>written</span>
-                                                    )}
-                                                </>
+                                            {poemState.spoken === 'false' ? (
+                                                <span className={styles.crossedOut}>spoken</span> 
+                                            ) : (
+                                                <span>spoken</span>
                                             )}
                                         </>
                                     )}
+
+                                    {(poemState.spoken || poemState.written) && <br/>}
+
+                                    {poemState.written && (
+                                        <>
+                                            {poemState.written === 'false' ? (
+                                                <span className={styles.crossedOut}>written</span> 
+                                            ) : (
+                                                <span>written</span>
+                                            )}
+                                        </>
+                                    )}
+                                </>
+                                </EditableField>
+                            ) : (
+                                <>
+                                    {/* no data shown if no data is available */}
+                                    {poemState.spoken && (
+                                        <>
+                                            {poemState.spoken === 'false' ? (
+                                                <span className={styles.crossedOut}>spoken</span> 
+                                            ) : (
+                                                <span>spoken</span>
+                                            )}
+                                        </>
+                                    )}
+
+                                    {(poemState.spoken || poemState.written) && <br/>}
+
+                                    {poemState.written && (
+                                        <>
+                                            {poemState.written === 'false' ? (
+                                                <span className={styles.crossedOut}>written</span> 
+                                            ) : (
+                                                <span>written</span>
+                                            )}
+                                        </>
+                                    )}
+                                </>
+                            )}
                         </div>
                     </div>
 
@@ -1115,94 +1228,46 @@ const PoemDisplay = ({ poemData }) => {
                             
                             {/* Narrative Context Panel */}
                             <div className={styles.analysisPanel}>
-                                <div className={`${styles.panelHeader} ${!hasContext ? styles.panelHeaderEmpty : ''}`} onClick={() => togglePanel('context')}>
+                                <div className={`${styles.panelHeader} ${showEmptyContext ? styles.panelHeaderEmpty : ''}`} onClick={() => togglePanel('context')}>
                                     <h2>WHERE WE ARE IN THE TALE</h2>
                                     <div className={`${styles.toggleArrow} ${expandedPanels.context ? styles.arrowExpanded : styles.arrowCollapsed}`}>
                                         ▼
                                     </div>
                                 </div>
                                 <div className={`${styles.panelContent} ${expandedPanels.context ? styles.expanded : styles.collapsed}`}>
-                                    { isAdmin ? (
-                                            <EditableField
-                                                pnum={poemState.poemId}
-                                                field="narrativeContext"
-                                                value={poemState.narrativeContext}
-                                                label="Narrative Context"
-                                                onSaved={(field, newValue) => {
-                                                    setPoemState(prev => ({ ...prev, [field]: newValue }));
-                                                    localStorage.removeItem(`poem_${chapter}_${number}`);
-                                                    localStorage.removeItem(`poem_${chapter}_${number}_time`);
-                                                }}
-                                            >
-                                                <FormatContent content={poemState.narrativeContext} />
-                                            </EditableField>
-                                        ) : (
-                                            <FormatContent content={poemState.narrativeContext} />
-                                        )}
+                                    {renderScalarField({ field: 'narrativeContext', label: 'Narrative Context', stateKey: 'narrativeContext' })}
                                 </div>
                             </div>
 
                             {/* Poem Summary Panel */}
                             <div className={styles.analysisPanel}>
-                                <div className={`${styles.panelHeader} ${!hasSummary ? styles.panelHeaderEmpty : ''}`} onClick={() => togglePanel('summary')}>
+                                <div className={`${styles.panelHeader} ${showEmptySummary ? styles.panelHeaderEmpty : ''}`} onClick={() => togglePanel('summary')}>
                                     <h2>WHAT THE POEM IS SAYING</h2>
                                     <div className={`${styles.toggleArrow} ${expandedPanels.summary ? styles.arrowExpanded : styles.arrowCollapsed}`}>
                                         ▼
                                     </div>
                                 </div>
                                 <div className={`${styles.panelContent} ${expandedPanels.summary ? styles.expanded : styles.collapsed}`}>
-                                    { isAdmin ? (
-                                        <EditableField
-                                            pnum={poemState.poemId}
-                                            field="paraphrase"
-                                            value={poemState.paraphrase}
-                                            label="Paraphrase"
-                                            onSaved={(field, newValue) => {
-                                                setPoemState(prev => ({ ...prev, [field]: newValue }));
-                                                localStorage.removeItem(`poem_${chapter}_${number}`);
-                                                localStorage.removeItem(`poem_${chapter}_${number}_time`);
-                                            }}
-                                        >
-                                            <FormatContent content={poemState.paraphrase} />
-                                        </EditableField>
-                                    ) : (
-                                        <FormatContent content={poemState.paraphrase} />
-                                    )}
+                                    {renderScalarField({ field: 'paraphrase', label: 'Paraphrase', stateKey: 'paraphrase' })}
                                 </div>
                             </div>
 
                             {/* Commentary Panel */}
                             <div className={styles.analysisPanel}>
-                                <div className={`${styles.panelHeader} ${!hasCommentary ? styles.panelHeaderEmpty : ''}`} onClick={() => togglePanel('commentary')}>
+                                <div className={`${styles.panelHeader} ${showEmptyCommentary ? styles.panelHeaderEmpty : ''}`} onClick={() => togglePanel('commentary')}>
                                     <h2>COMMENTARY</h2>
                                     <div className={`${styles.toggleArrow} ${expandedPanels.commentary ? styles.arrowExpanded : styles.arrowCollapsed}`}>
                                         ▼
                                     </div>
                                 </div>
                                 <div className={`${styles.panelContent} ${expandedPanels.commentary ? styles.expanded : styles.collapsed}`}>
-                                    { isAdmin ? (
-                                        <EditableField 
-                                            pnum={poemState.poemId}
-                                            field="notes"
-                                            value={poemState.notes}
-                                            label="Notes"
-                                            onSaved={(field, newValue) => {
-                                                setPoemState(prev => ({ ...prev, [field]: newValue }));
-                                                localStorage.removeItem(`poem_${chapter}_${number}`);
-                                                localStorage.removeItem(`poem_${chapter}_${number}_time`);
-                                            }}
-                                        >
-                                            <FormatContent content={poemState.notes} />
-                                        </EditableField>
-                                    ) : (
-                                        <FormatContent content={poemState.notes} />
-                                    )}
+                                    {renderScalarField({ field: 'notes', label: 'Notes', stateKey: 'notes' })}
                                 </div>
                             </div> 
 
                             {/* More Details Panel */}
                             <div className={styles.analysisPanel}>
-                                <div className={`${styles.panelHeader} ${!hasDetails ? styles.panelHeaderEmpty : ''}`} onClick={() => togglePanel('details')}>
+                                <div className={`${styles.panelHeader} ${showEmptyDetails ? styles.panelHeaderEmpty : ''}`} onClick={() => togglePanel('details')}>
                                     <h2>MORE DETAILS</h2>
                                     <div className={`${styles.toggleArrow} ${expandedPanels.details ? styles.arrowExpanded : styles.arrowCollapsed}`}>
                                         ▼
@@ -1234,74 +1299,11 @@ const PoemDisplay = ({ poemData }) => {
                                     data={poemState.groupParticipantData}
                                     />
                                     
-                                {poemState.paperMediumType && (
-                                    <div className={styles.detailItem}>
-                                        <h3>PAPER/MEDIUM</h3>
-                                        {isAdmin ? (
-                                            <EditableField
-                                                pnum={poemState.poemId}
-                                                field="paperMediumType"
-                                                value={poemState.paperMediumType}
-                                                label="Paper/Medium"
-                                                onSaved={(field, newValue) => {
-                                                    setPoemState(prev => ({ ...prev, [field]: newValue }));
-                                                    localStorage.removeItem(`poem_${chapter}_${number}`);
-                                                    localStorage.removeItem(`poem_${chapter}_${number}_time`);
-                                                }}
-                                            >
-                                                <FormatContent content={poemState.paperMediumType} />
-                                            </EditableField>
-                                        ) : (
-                                            <FormatContent content={poemState.paperMediumType} />
-                                        )}
-                                    </div>
-                                )}
+                                {renderScalarDetail({ title: 'PAPER/MEDIUM', field: 'paperMediumType', label: 'Paper/Medium', stateKey: 'paperMediumType' })}
 
-                                {poemState.handwritingDescription && (
-                                    <div className={styles.detailItem}>
-                                        <h3>HANDWRITING DESCRIPTION</h3>
-                                        {isAdmin ? (
-                                            <EditableField
-                                                pnum={poemState.poemId}
-                                                field="handwritingDescription"
-                                                value={poemState.handwritingDescription}
-                                                label="Handwriting Description"
-                                                onSaved={(field, newValue) => {
-                                                    setPoemState(prev => ({ ...prev, [field]: newValue }));
-                                                    localStorage.removeItem(`poem_${chapter}_${number}`);
-                                                    localStorage.removeItem(`poem_${chapter}_${number}_time`);
-                                                }}
-                                            >
-                                                <FormatContent content={poemState.handwritingDescription} />
-                                            </EditableField>
-                                        ) : (
-                                            <FormatContent content={poemState.handwritingDescription} />
-                                        )}
-                                    </div>
-                                )}
-                                
-                                {poemState.deliveryStyle && (
-                                    <div className={styles.detailItem}>
-                                        <h3>DELIVERY STYLE</h3>
-                                        {isAdmin ? (
-                                            <EditableField
-                                                pnum={poemState.poemId}
-                                                field="deliveryStyle"
-                                                value={poemState.deliveryStyle}
-                                                label="Delivery Style"
-                                                onSaved={(field, newValue) => {
-                                                    setPoemState(prev => ({ ...prev, [field]: newValue }));
-                                                    localStorage.removeItem(`poem_${chapter}_${number}`);
-                                                    localStorage.removeItem(`poem_${chapter}_${number}_time`);
-                                                }}
-                                            >
-                                                <FormatContent content={poemState.deliveryStyle} />
-                                            </EditableField>
-                                        ) : (
-                                            <FormatContent content={poemState.deliveryStyle} />
-                                        )}
-                                    </div>
-                                )}
+                                {renderScalarDetail({ title: 'HANDWRITING DESCRIPTION', field: 'handwritingDescription', label: 'Handwriting Description', stateKey: 'handwritingDescription' })}
+
+                                {renderScalarDetail({ title: 'DELIVERY STYLE', field: 'deliveryStyle', label: 'Delivery Style', stateKey: 'deliveryStyle' })}
                                 
                                 {poemState.season && (
                                     <div className={styles.detailItem}>
@@ -1337,26 +1339,86 @@ const PoemDisplay = ({ poemData }) => {
                                     </div>
                                 )}
                                 
-                                {poemState.kigo && poemState.kigo.length > 0 && (
+                                {poemState.kigo.length > 0 && (
                                     <div className={styles.detailItem}>
-                                        <h3>SEASONAL WORD</h3>
+                                        <h3>SEASONAL WORDS</h3>
                                         {poemState.kigo.map((kigoItem, index) => {
+                                            const label = kigoItem.japanese && kigoItem.english
+                                                ? `${kigoItem.japanese} — ${kigoItem.english}`
+                                                : (kigoItem.japanese || kigoItem.english || '');
+
+                                            const wordLabel = isAdmin ? (
+                                                <span>
+                                                    <EditableField
+                                                        pnum={poemState.poemId}
+                                                        field="kigoJapanese"
+                                                        extraPayload={{ english: kigoItem.english, japanese: kigoItem.japanese }}
+                                                        value={toEditorHtml(kigoItem.japanese)}
+                                                        label="Seasonal Word (Japanese)"
+                                                        onSaved={(field, newValue) => {
+                                                            const japanese = stripP(newValue);
+                                                            setPoemState(prev => ({
+                                                                ...prev,
+                                                                kigo: prev.kigo.map((k, i) =>
+                                                                    i === index ? { ...k, japanese: japanese || null } : k
+                                                                ),
+                                                            }));
+                                                            clearPoemCache();
+                                                        }}
+                                                    >
+                                                        {kigoItem.japanese || <em>(add Japanese)</em>}
+                                                    </EditableField>
+                                                    {' — '}
+                                                    <EditableField
+                                                        pnum={poemState.poemId}
+                                                        field="kigoEnglish"
+                                                        extraPayload={{ english: kigoItem.english, japanese: kigoItem.japanese }}
+                                                        value={toEditorHtml(kigoItem.english)}
+                                                        label="Seasonal Word (English)"
+                                                        required
+                                                        onSaved={(field, newValue) => {
+                                                            const english = stripP(newValue);
+                                                            setPoemState(prev => ({
+                                                                ...prev,
+                                                                kigo: prev.kigo.map((k, i) =>
+                                                                    i === index ? { ...k, english } : k
+                                                                ),
+                                                            }));
+                                                            clearPoemCache();
+                                                        }}
+                                                    >
+                                                        {kigoItem.english || <em>(add English)</em>}
+                                                    </EditableField>
+                                                </span>
+                                            ) : label;
+
+                                            const evidenceNode = isAdmin ? (
+                                                <EditableField
+                                                    pnum={poemState.poemId}
+                                                    field="kigoEvidence"
+                                                    extraPayload={{ english: kigoItem.english, japanese: kigoItem.japanese }}
+                                                    value={toEditorHtml(kigoItem.evidence)}
+                                                    label="Seasonal Word Evidence"
+                                                    onSaved={(f, newValue) => {
+                                                        setPoemState(prev => ({
+                                                            ...prev,
+                                                            kigo: prev.kigo.map((k, i) =>
+                                                                i === index ? { ...k, evidence: stripP(newValue) ? newValue : null } : k
+                                                            ),
+                                                        }));
+                                                        clearPoemCache();
+                                                    }}
+                                                >
+                                                    {kigoItem.evidence
+                                                        ? <FormatContent content={kigoItem.evidence} />
+                                                        : <em>(add evidence)</em>}
+                                                </EditableField>
+                                            ) : kigoItem.evidence;
+
                                             return (
                                                 <div key={index} className={styles.seasonalWordItem}>
                                                     <div className={styles.withEvidence}>
-                                                        <EvidenceDropdown 
-                                                            content={(() => {
-                                                                if (kigoItem.japanese && kigoItem.english) {
-                                                                    return `${kigoItem.japanese} — ${kigoItem.english}`;
-                                                                } else if (kigoItem.japanese && !kigoItem.english) {
-                                                                    return kigoItem.japanese;
-                                                                } else if (!kigoItem.japanese && kigoItem.english) {
-                                                                    return kigoItem.english;
-                                                                }
-                                                                return '';
-                                                            })()}
-                                                            evidence={kigoItem.evidence}
-                                                        />
+                                                        <EvidenceDropdown content={wordLabel} evidence={evidenceNode} />
                                                     </div>
                                                 </div>
                                             );
@@ -1631,10 +1693,43 @@ const PoemDisplay = ({ poemData }) => {
                                             <EvidenceDropdown 
                                                 content={
                                                     <>
-                                                        {poemState.spoken === 'true'  && <FormatContent content={ 'Is spoken' } />}
-                                                        {poemState.written === 'true'  && <FormatContent content={ 'Is written' } />}
+                                                    { isAdmin ? (
+                                                        <EditableField
+                                                            pnum={poemState.poemId}
+                                                            field='spokenwritten'
+                                                            value={spokenwritten}
+                                                            label="Spoken Written"
+                                                            multisel={true}
+                                                            multiselOptions={[
+                                                                'Spoken',
+                                                                'Written'
+                                                            ]}
+                                                            onSaved={(field, newValue) => {
+                                                            setPoemState(prev => ({
+                                                                ...prev,
+                                                                spoken: String(newValue.includes('Spoken')),
+                                                                written: String(newValue.includes('Written')),
+                                                            }));
+                                                            localStorage.removeItem(`poem_${chapter}_${number}`);
+                                                            localStorage.removeItem(`poem_${chapter}_${number}_time`);
+                                                            }}
+                                                        >
+                                                        <>
+                                                            {/* no data shown if no data is available */}
+                                                            {poemState.spoken === 'true'  && <FormatContent content={ 'Is spoken' } />}
+                                                            {poemState.written === 'true'  && <FormatContent content={ 'Is written' } />}
+                                                        </>
+                                                        </EditableField>
+                                                    ) : (
+                                                        <>
+                                                            {/* no data shown if no data is available */}
+                                                            {poemState.spoken === 'true'  && <FormatContent content={ 'Is spoken' } />}
+                                                            {poemState.written === 'true'  && <FormatContent content={ 'Is written' } />}
+                                                        </>
+                                                    )}
                                                     </>
                                                 }
+
                                                 evidence = { isAdmin ? (
                                                     <EditableField
                                                         pnum={poemState.poemId}
@@ -1814,25 +1909,84 @@ const PoemDisplay = ({ poemData }) => {
                                     </div>
                                 )}
                                 
-                                {poemState.relWithEvidence && poemState.relWithEvidence.length > 0 && (
+                                {(isAdmin || (poemState.relWithEvidence && poemState.relWithEvidence.length > 0)) && (
                                     <div className={styles.detailItem}>
                                         <h3>INTERNAL ALLUSION</h3>
                                         <div className={styles.allusionContainer}>
-                                            {poemState.relWithEvidence.map((rel, idx) => (
-                                                <div key={idx} className={styles.allusionItem}>
-                                                    <EvidenceDropdown 
-                                                        content={
-                                                            <a 
-                                                                href={`/poems/${parseInt(rel[0].substring(0, 2), 10)}/${parseInt(rel[0].substring(4, 6), 10)}`}
-                                                                className={styles.relatedPoemLink}
-                                                            >
-                                                                {rel[0]}
-                                                            </a>
-                                                        }
-                                                        evidence={rel[1]}
-                                                    />
+                                            {(poemState.relWithEvidence || []).map((rel, idx) => (
+                                                <div key={rel[0]} className={styles.allusionItem} style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+                                                    <div style={{ flex: 1 }}>
+                                                        <EvidenceDropdown
+                                                            content={
+                                                                <a
+                                                                    href={`/poems/${parseInt(rel[0].substring(0, 2), 10)}/${parseInt(rel[0].substring(4, 6), 10)}`}
+                                                                    className={styles.relatedPoemLink}
+                                                                >
+                                                                    {rel[0]}
+                                                                </a>
+                                                            }
+                                                            evidence={isAdmin ? (
+                                                                <EditableField
+                                                                    pnum={poemState.poemId}
+                                                                    field="internalAllusionEvidence"
+                                                                    extraPayload={{ targetPnum: rel[0] }}
+                                                                    value={toEditorHtml(rel[1])}
+                                                                    label="Internal Allusion Evidence"
+                                                                    onSaved={(f, newValue) => {
+                                                                        setPoemState(prev => ({
+                                                                            ...prev,
+                                                                            relWithEvidence: prev.relWithEvidence.map(r =>
+                                                                                r[0] === rel[0] ? [r[0], stripP(newValue) ? newValue : null] : r
+                                                                            ),
+                                                                        }));
+                                                                        clearPoemCache();
+                                                                    }}
+                                                                >
+                                                                    {rel[1] ? <FormatContent content={rel[1]} /> : <em>(add evidence)</em>}
+                                                                </EditableField>
+                                                            ) : rel[1]}
+                                                        />
+                                                    </div>
+                                                    {isAdmin && (
+                                                        <DeleteButton
+                                                            pnum={poemState.poemId}
+                                                            field="internalAllusionDelete"
+                                                            extraPayload={{ targetPnum: rel[0] }}
+                                                            title="Remove internal allusion"
+                                                            onDeleted={() => {
+                                                                setPoemState(prev => ({
+                                                                    ...prev,
+                                                                    relWithEvidence: prev.relWithEvidence.filter(r => r[0] !== rel[0]),
+                                                                }));
+                                                                clearPoemCache();
+                                                            }}
+                                                        />
+                                                    )}
                                                 </div>
                                             ))}
+
+                                            {isAdmin && (
+                                                <EditableField
+                                                    pnum={poemState.poemId}
+                                                    field="internalAllusionAdd"
+                                                    value=""
+                                                    label="Internal Allusion"
+                                                    datalistOptions={allPoems.filter(p =>
+                                                        p !== poemState.poemId &&
+                                                        !(poemState.relWithEvidence || []).some(r => r[0] === p)
+                                                    )}
+                                                    onSaved={(f, newValue) => {
+                                                        const target = String(newValue).trim();
+                                                        setPoemState(prev => ({
+                                                            ...prev,
+                                                            relWithEvidence: [...(prev.relWithEvidence || []), [target, null]],
+                                                        }));
+                                                        clearPoemCache();
+                                                    }}
+                                                >
+                                                    <em>+ add internal allusion</em>
+                                                </EditableField>
+                                            )}
                                         </div>
                                     </div>
                                 )}
@@ -1854,90 +2008,174 @@ const PoemDisplay = ({ poemData }) => {
                                     </div>
                                 )}           
 
-                                {poemState.source && poemState.source.length > 0 && (
+                                {((poemState.source && poemState.source.length > 0) || isAdmin) && (
                                     <div className={styles.detailItem}>
                                         <h3>ALLUSION(S)</h3>
-                                        {poemState.source.map((source, idx) => (
-                                            <div key={idx} className={styles.allusionItem}>
-                                                <div><strong>Poet:</strong>
-                                                    {renderAllusionField({ source, idx, field: 'allusionPoet', label: 'Poet', stateKey: 'poet' })}
-                                                </div>
-
-                                                <div><strong>Source:</strong>
-                                                    {(source.entries ?? []).map((en, eIdx) => (
-                                                        <div key={eIdx}>
-                                                            {en.title}
-                                                            {isAdmin ? (
-                                                                <EditableField
-                                                                    pnum={poemState.poemId}
-                                                                    extraPayload={{ honka: source.honka, sourceTitle: en.title, oldOrder: en.order }}
-                                                                    field="allusionOrder"
-                                                                    value={en.order}
-                                                                    label={`Order in ${en.title}`}
-                                                                    onSaved={(f, newValue) => {
-                                                                        updateAllusion(idx, {
-                                                                            entries: source.entries.map((x, i) =>
-                                                                                i === eIdx ? { ...x, order: stripP(newValue) } : x
-                                                                            ),
-                                                                        });
-                                                                        clearPoemCache();
-                                                                    }}
-                                                                >
-                                                                    <span>{en.order || 'N/A'}</span>
-                                                                </EditableField>
-                                                            ) : (
-                                                                en.order && <span> {en.order}</span>
-                                                            )}
+                                        {(poemState.source || []).map((source, idx) => {
+                                            const shownTranslations = source.translation.filter(t => t[0] && t[1]);
+                                            return (
+                                                <div key={source.honka || idx} className={styles.allusionItem} style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+                                                    <div style={{ flex: 1 }}>
+                                                        <div><strong>Original:</strong>
+                                                            {renderAllusionField({ source, idx, field: 'allusionHonka', label: 'Original (kanji)', stateKey: 'honka' })}
                                                         </div>
-                                                    ))}
-                                                </div>
 
-                                                <div><strong>Original:</strong>
-                                                    {renderAllusionField({ source, idx, field: 'allusionHonka', label: 'Original', stateKey: 'honka' })}
-                                                </div>
+                                                        {(isAdmin || source.romaji) && (
+                                                            <div><strong>Romaji:</strong>
+                                                                {renderAllusionField({ source, idx, field: 'allusionRomaji', label: 'Romaji', stateKey: 'romaji' })}
+                                                            </div>
+                                                        )}
 
-                                                <div className={styles.allusionTranslations}>
-                                                    <strong>Translations:</strong>
-                                                    {source.translation.map((trans, tIdx) => (
-                                                        <div key={tIdx} className={styles.translationItem}>
-                                                            <p className={styles.source_translatorName}>{trans[0] + ': '}</p>
-                                                            {isAdmin ? (
-                                                                <EditableField
-                                                                    pnum={poemState.poemId}
-                                                                    extraPayload={{ honka: source.honka, translator: trans[0] }}
-                                                                    field="allusionTranslation"
-                                                                    value={trans[1]}
-                                                                    label={`${trans[0]} translation`}
-                                                                    onSaved={(f, newValue) => {
-                                                                        updateAllusion(idx, {
-                                                                            translation: source.translation.map((t, i) =>
-                                                                                i === tIdx ? [t[0], newValue] : t
-                                                                            ),
-                                                                        });
-                                                                        clearPoemCache();
-                                                                    }}
-                                                                >
-                                                                    <FormatContent content={trans[1]} />
-                                                                </EditableField>
-                                                            ) : (
-                                                                <FormatContent content={trans[1]} />
-                                                            )}
-                                                        </div>
-                                                    ))}
+                                                        {(isAdmin || source.poet) && (
+                                                            <div><strong>Poet:</strong>
+                                                                {renderAllusionField({ source, idx, field: 'allusionPoet', label: 'Poet', stateKey: 'poet', datalistOptions: availablePeople })}
+                                                            </div>
+                                                        )}
+
+                                                        {(isAdmin || (source.entries ?? []).length > 0) && (
+                                                            <div><strong>Source:</strong>
+                                                                {(source.entries ?? []).map((en, eIdx) => (
+                                                                    <div key={eIdx} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                                                        <span>{en.title}</span>
+                                                                        {isAdmin ? (
+                                                                            <>
+                                                                                <EditableField
+                                                                                    pnum={poemState.poemId}
+                                                                                    extraPayload={{ honka: source.honka, sourceTitle: en.title, oldOrder: en.order }}
+                                                                                    field="allusionOrder"
+                                                                                    value={en.order}
+                                                                                    label={`Order in ${en.title}`}
+                                                                                    onSaved={(f, newValue) => {
+                                                                                        updateAllusion(idx, {
+                                                                                            entries: source.entries.map((x, i) =>
+                                                                                                i === eIdx ? { ...x, order: stripP(newValue) } : x
+                                                                                            ),
+                                                                                        });
+                                                                                        clearPoemCache();
+                                                                                    }}
+                                                                                >
+                                                                                    {en.order
+                                                                                        ? <span>{en.order}</span>
+                                                                                        : <em className={styles.addPrompt} style={{ opacity: 0.6 }}>+ add order</em>}
+                                                                                </EditableField>
+                                                                                <DeleteButton
+                                                                                    pnum={poemState.poemId}
+                                                                                    field="allusionSourceDelete"
+                                                                                    extraPayload={{ honka: source.honka, sourceTitle: en.title }}
+                                                                                    title="Remove source"
+                                                                                    onDeleted={reloadPoem}
+                                                                                />
+                                                                            </>
+                                                                        ) : (
+                                                                            en.order && <span>{en.order}</span>
+                                                                        )}
+                                                                    </div>
+                                                                ))}
+                                                                {isAdmin && (
+                                                                    <EditableField
+                                                                        pnum={poemState.poemId}
+                                                                        field="allusionSourceAdd"
+                                                                        extraPayload={{ honka: source.honka }}
+                                                                        value=""
+                                                                        label="Source"
+                                                                        datalistOptions={availableSources}
+                                                                        onSaved={reloadPoem}
+                                                                    >
+                                                                        <em className={styles.addPrompt} style={{ opacity: 0.6 }}>+ add source</em>
+                                                                    </EditableField>
+                                                                )}
+                                                            </div>
+                                                        )}
+
+                                                        {shownTranslations.length > 0 && (
+                                                            <div className={styles.allusionTranslations}>
+                                                                <strong>Translations:</strong>
+                                                                {source.translation.map((trans, tIdx) => {
+                                                                    if (!trans[0] || !trans[1]) return null;
+                                                                    return (
+                                                                        <div key={tIdx} className={styles.translationItem}>
+                                                                            <p className={styles.source_translatorName}>{trans[0] + ': '}</p>
+                                                                            {isAdmin ? (
+                                                                                <EditableField
+                                                                                    pnum={poemState.poemId}
+                                                                                    extraPayload={{ honka: source.honka, translator: trans[0] }}
+                                                                                    field="allusionTranslation"
+                                                                                    value={trans[1]}
+                                                                                    label={`${trans[0]} translation`}
+                                                                                    onSaved={(f, newValue) => {
+                                                                                        updateAllusion(idx, {
+                                                                                            translation: source.translation.map((t, i) =>
+                                                                                                i === tIdx ? [t[0], newValue] : t
+                                                                                            ),
+                                                                                        });
+                                                                                        clearPoemCache();
+                                                                                    }}
+                                                                                >
+                                                                                    <FormatContent content={trans[1]} />
+                                                                                </EditableField>
+                                                                            ) : (
+                                                                                <FormatContent content={trans[1]} />
+                                                                            )}
+                                                                        </div>
+                                                                    );
+                                                                })}
+                                                            </div>
+                                                        )}
+
+                                                        {(isAdmin || stripP(source.notes)) && (
+                                                            <div><strong>Notes:</strong>
+                                                                {renderAllusionField({ source, idx, field: 'allusionNotes', label: 'Notes', stateKey: 'notes', keepHtml: true })}
+                                                            </div>
+                                                        )}
+                                                    </div>
+
+                                                    {isAdmin && (
+                                                        <DeleteButton
+                                                            pnum={poemState.poemId}
+                                                            field="allusionDelete"
+                                                            extraPayload={{ honka: source.honka }}
+                                                            title="Remove allusion"
+                                                            onDeleted={() => {
+                                                                setPoemState(prev => ({
+                                                                    ...prev,
+                                                                    source: prev.source.filter((_, i) => i !== idx),
+                                                                }));
+                                                                clearPoemCache();
+                                                            }}
+                                                        />
+                                                    )}
                                                 </div>
-                                            </div>
-                                        ))}
+                                            );
+                                        })}
+
+                                        {isAdmin && (
+                                            <EditableField
+                                                pnum={poemState.poemId}
+                                                field="allusionAdd"
+                                                value=""
+                                                label="Allusion (Kanji)"
+                                                required
+                                                onSaved={reloadPoem}
+                                            >
+                                                <em className={styles.addPrompt} style={{ opacity: 0.6 }}>+ add allusion</em>
+                                            </EditableField>
+                                        )}
                                     </div>
                                 )}
                                 {poemState.furtherReadings && poemState.furtherReadings.length > 0 && (
                                     <div className={styles.detailItem}>
                                         <h3>FURTHER READING</h3>
-                                        {poemState.furtherReadings.map((furtherReading, idx) => (
-                                            <p key={idx}>{<FormatContent content={`${furtherReading.title}`}/>}</p>
-                                        ))}
+                                        {poemState.furtherReadings
+                                            .filter((item, index, self) => 
+                                                index === self.findIndex(t => t.title === item.title)
+                                            )
+                                            .map((furtherReading, idx) => (
+                                                <p key={idx} className={styles.readingText}>
+                                                    {furtherReading.title}
+                                                </p>
+                                            ))}
                                     </div>
                                 )}
-            
                                     <div className={styles.contributorsSection}>
                                         <h3>CONTRIBUTORS</h3>
                                         <ContributorView
@@ -1985,101 +2223,41 @@ const PoemDisplay = ({ poemData }) => {
                     <div className={styles.translationsRight}>
                     <h2 className={styles.translationsHeader}>TRANSLATIONS</h2>
                     
-                    {/* Waley Translation */}
-                    <div className={styles.translationCard}>
-                        <div className={styles.translationContent}>
-                            {Array.isArray(poemState.trans.Waley) ? (
-                                <>
-                                {typeof poemState.trans.Waley[0] === 'string' && 
-                                poemState.trans.Waley[0] !== 'N/A' && (
-                                    <FormatContent content={poemState.trans.Waley[0]} />
-                                )}
-                                </>
-                            ) : (
-                                <FormatContent content={poemState.trans.Waley} />
-                            )}
-                        </div>
-                        <div className={styles.translationMeta}>
-                            <SpeakerAddresseeInfo 
-                                speaker={poemState.speaker}
-                                addressee={poemState.addressee}
-                                poemId={poemState.poemId}
-                            />
-                            <a href="/translators/Arthur Waley" className={styles.translatorName}>WALEY</a>
-                        </div>
-                    </div>
-                    
-                    {/* Seidensticker Translation */}
-                    <div className={styles.translationCard}>
-                        <div className={styles.translationContent}>
-                            {typeof poemState.trans.Seidensticker === 'string' && 
-                            poemState.trans.Seidensticker !== 'N/A' && (
-                                <FormatContent content={poemState.trans.Seidensticker} />
-                            )}
-                        </div>
-                        <div className={styles.translationMeta}>
-                            <SpeakerAddresseeInfo 
-                                speaker={poemState.speaker}
-                                addressee={poemState.addressee}
-                                poemId={poemState.poemId}
-                            />
-                            <a href="/translators/Edward Seidensticker" className={styles.translatorName}>SEIDENSTICKER</a>
-                        </div>
-                    </div>
-                    
-                    {/* Tyler Translation */}
-                    <div className={styles.translationCard}>
-                        <div className={styles.translationContent}>
-                            {typeof poemState.trans.Tyler === 'string' && 
-                            poemState.trans.Tyler !== 'N/A' && (
-                                <FormatContent content={poemState.trans.Tyler} />
-                            )}
-                        </div>
-                        <div className={styles.translationMeta}>
-                            <SpeakerAddresseeInfo 
-                                speaker={poemState.speaker}
-                                addressee={poemState.addressee}
-                                poemId={poemState.poemId}
-                            />
-                            <a href="/translators/Royall Tyler" className={styles.translatorName}>TYLER</a>
-                        </div>
-                    </div>
-                    
-                    {/* Washburn Translation */}
-                    <div className={styles.translationCard}>
-                        <div className={styles.translationContent}>
-                            {typeof poemState.trans.Washburn === 'string' && 
-                            poemState.trans.Washburn !== 'N/A' && (
-                                <FormatContent content={poemState.trans.Washburn} />
-                            )}
-                        </div>
-                        <div className={styles.translationMeta}>
-                            <SpeakerAddresseeInfo 
-                                speaker={poemState.speaker}
-                                addressee={poemState.addressee}
-                                poemId={poemState.poemId}
-                            />
-                            <a href="/translators/Dennis Washburn" className={styles.translatorName}>WASHBURN</a>
-                        </div>
-                    </div>
-                    
-                    {/* Cranston Translation */}
-                    <div className={styles.translationCard}>
-                        <div className={styles.translationContent}>
-                            {typeof poemState.trans.Cranston === 'string' && 
-                            poemState.trans.Cranston !== 'N/A' && (
-                                <FormatContent content={poemState.trans.Cranston} />
-                            )}
-                        </div>
-                        <div className={styles.translationMeta}>
-                            <SpeakerAddresseeInfo 
-                                speaker={poemState.speaker}
-                                addressee={poemState.addressee}
-                                poemId={poemState.poemId}
-                            />
-                            <a href="/translators/Edwin Cranston" className={styles.translatorName}>CRANSTON</a>
-                        </div>
-                    </div>
+                    {translators.map(({ name, fullName }) => {
+                        const text = getTransText(name);
+                        if (!text) return null;
+                        return (
+                            <div key={name} className={styles.translationCard}>
+                                <div className={styles.translationContent}>
+                                    {isAdmin ? (
+                                        <EditableField
+                                            pnum={poemState.poemId}
+                                            field="poemTranslation"
+                                            required
+                                            extraPayload={{ translator: name }}
+                                            value={toEditorHtml(text)}
+                                            label={`${name} Translation`}
+                                            onSaved={(f, newValue) => saveTranslation(name, newValue)}
+                                        >
+                                            {text ? <FormatContent content={text} /> : <em>+ Add {name} translation</em>}
+                                        </EditableField>
+                                    ) : (
+                                        text && <FormatContent content={text} />
+                                    )}
+                                </div>
+                                <div className={styles.translationMeta}>
+                                    <SpeakerAddresseeInfo
+                                        speaker={poemState.speaker}
+                                        addressee={poemState.addressee}
+                                        poemId={poemState.poemId}
+                                    />
+                                    <a href={`/translators/${encodeURIComponent(fullName)}`} className={styles.translatorName}>
+                                        {name.toUpperCase()}
+                                    </a>
+                                </div>
+                            </div>
+                        );
+                    })}
                     
                     {/* Original Text */}
                     <div className={styles.translationCard}>
@@ -2124,12 +2302,27 @@ const PoemDisplay = ({ poemData }) => {
                             </div>
                         </div>
                     ))}
+
+                    <TransDisplay
+                        pageType="poem"
+                        identifier={`${chapter}-${number}`}
+                        refreshSignal={userTranslationRefresh}
+                    />
                     
                     {/* User Translation Input */}
                     <div className={styles.translationCard}>
                         <div className={styles.translationContent}>
-                            <TransSubmit pageType="poem" identifier={`${chapter}-${number}`} />
-                            <TransDisplay pageType="poem" identifier={`${chapter}-${number}`} />
+                            <TransSubmit
+                                pageType="poem"
+                                identifier={`${chapter}-${number}`}
+                                poemId={poemState.poemId}
+                                translators={translators}
+                                currentTrans={poemState.trans}
+                                onTranslatorSaved={saveTranslation}
+                                onTranslatorDeleted={removeTranslation}
+                                onTranslatorsChanged={loadTranslators}
+                                onUserTranslationSubmitted={() => setUserTranslationRefresh(value => value + 1)}
+                            />
                         </div>
                         <div className={styles.translationMeta}>
                             <SpeakerAddresseeInfo 
