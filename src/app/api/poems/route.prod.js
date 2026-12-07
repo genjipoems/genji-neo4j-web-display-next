@@ -32,7 +32,7 @@ async function getData (chapter, number){
 					g.evidence_for_spoken_or_written as spoken_or_written_evidence, \
 					g.Complete as complete, \
 					g.last_updated as last_updated',
-		resHonkaInfo:  'match (g:Genji_Poem)-[:INCLUDED_IN]->(:Chapter {chapter_number: "' + chapter + '"}), (g)-[n:ALLUDES_TO]->(h:Honka)-[r:ANTHOLOGIZED_IN]-(s:Source), (h)<-[:AUTHOR_OF]-(a:People), (h)<-[:TRANSLATION_OF]-(t:Translation)<-[:TRANSLATOR_OF]-(p:People) where g.pnum ends with "' + number + '" return h.Honka as honka, h.Romaji as romaji, s.title as title, a.name as poet, r.order as order, p.name as translator, t.translation as translation, n.notes as notes',
+		resHonkaInfo: 'match (g:Genji_Poem)-[:INCLUDED_IN]->(:Chapter {chapter_number: "' + chapter + '"}), (g)-[n:ALLUDES_TO]->(h:Honka) where g.pnum ends with "' + number + '" optional match (h)-[r:ANTHOLOGIZED_IN]-(s:Source) optional match (h)<-[:AUTHOR_OF]-(a:People) optional match (h)<-[:TRANSLATION_OF]-(t:Translation)<-[:TRANSLATOR_OF]-(p:People) return h.Honka as honka, h.Romaji as romaji, s.title as title, a.name as poet, r.order as order, p.name as translator, t.translation as translation, n.notes as notes',
 		resRel : 'match (g:Genji_Poem)-[:INCLUDED_IN]->(:Chapter {chapter_number: "' + chapter + '"}), (g)-[r:INTERNAL_ALLUSION_TO]->(s:Genji_Poem) where g.pnum ends with "' + number + '" return s.pnum as rel, r.evidence as internal_allusion_evidence',
 		resPnum : 'MATCH (g:Genji_Poem)-[:INCLUDED_IN]->(c:Chapter {chapter_number: "' + chapter + '"}) WHERE g.pnum ENDS WITH (CASE WHEN "' + number + '" < 10 THEN \'0\' + toString("' + number + '") ELSE toString($number) END) RETURN g.pnum as pnum',
 		resTag : 'match (g:Genji_Poem)-[:INCLUDED_IN]->(:Chapter {chapter_number: "' + chapter + '"}), (g)-[tag_edge:TAGGED_AS]->(t:Tag) where g.pnum ends with "' + number + '" return t.Type as type, tag_edge.Evidence as evidence',
@@ -183,7 +183,7 @@ exchange = Array.from(exchangeByKey.values());
 				order ? Object.values(toNativeTypes(order)).join('') : '',
 				translator ? Object.values(toNativeTypes(translator)).join('') : '',
 				translation ? Object.values(toNativeTypes(translation)).join('') : '',
-				notes !== null ? (notes ? Object.values(toNativeTypes(notes)).join('') : '') : 'N/A'
+				notes ? Object.values(toNativeTypes(notes)).join('') : ''
 			];
 		})
 		

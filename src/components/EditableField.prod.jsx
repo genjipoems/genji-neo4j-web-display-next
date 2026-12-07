@@ -325,7 +325,7 @@ export default function EditableField({
                 className={`${styles.editPopupTitle} popup-drag-handle`}
                 style={{ cursor: 'move' }}
               >
-                Edit {label}
+                {label}
               </h4>
 
               {datalistOptions ? (

@@ -41,6 +41,7 @@ function FormatTime(dtObj) {
     }
 }
 
+// New rows have a shape the page can't predict, so refetch instead of patching state
 const EvidenceDropdown = ({ content, evidence }) => {
     const [isExpanded, setIsExpanded] = useState(false);
 
@@ -213,6 +214,27 @@ const PoemDisplay = ({ poemData }) => {
     };
     
     const chapter_name = chapterNames[chapter];
+    
+    const reloadPoem = () => { clearPoemCache(); setRefreshTrigger(v => v + 1); };
+
+    const [availableSources, setAvailableSources] = useState([]);
+    const [availablePeople, setAvailablePeople] = useState([]);
+
+    useEffect(() => {
+        if (!isAdmin) return;
+        fetch('/api/poems/edit_poem/edit_sources')
+            .then(res => res.json())
+            .then(list => setAvailableSources(Array.isArray(list) ? list : []))
+            .catch(() => setAvailableSources([]));
+    }, [isAdmin]);
+
+    useEffect(() => {
+        if (!isAdmin) return;
+        fetch('/api/poems/edit_poem/edit_people')
+            .then(res => res.json())
+            .then(list => setAvailablePeople(Array.isArray(list) ? list : []))
+            .catch(() => setAvailablePeople([]));
+    }, [isAdmin]);
 
     const removeTranslation = async (name) => {
         const result = await updateScalarField(poemState.poemId, 'deleteTranslation', null, { translator: name });
@@ -584,7 +606,7 @@ const PoemDisplay = ({ poemData }) => {
         }));
     };
 
-    const renderAllusionField = ({ source, idx, field, label, stateKey }) => {
+    const renderAllusionField = ({ source, idx, field, label, stateKey, datalistOptions, keepHtml = false }) => {
         const raw = source[stateKey];
         if (!isAdmin) return raw ? <FormatContent content={raw} /> : null;
 
@@ -593,17 +615,21 @@ const PoemDisplay = ({ poemData }) => {
                 pnum={poemState.poemId}
                 extraPayload={{ honka: source.honka }}
                 field={field}
-                value={raw}
+                value={datalistOptions ? (raw ?? '') : toEditorHtml(raw)}
                 label={label}
+                datalistOptions={datalistOptions}
                 onSaved={(f, newValue) => {
                     const plain = stripP(newValue);
+                    const stored = keepHtml ? (plain ? newValue : '') : plain;
                     updateAllusion(idx, {
-                        [stateKey]: stateKey === 'honka' ? plain.replace(/\s+/g, ' ') : plain,
+                        [stateKey]: stateKey === 'honka' ? stored.replace(/\s+/g, ' ') : stored,
                     });
                     clearPoemCache();
                 }}
             >
-                {raw ? <FormatContent content={raw} /> : <em>(empty)</em>}
+                {stripP(raw)
+                    ? <FormatContent content={raw} />
+                    : <em className={styles.addPrompt} style={{ opacity: 0.6 }}>+ add {label.toLowerCase()}</em>}
             </EditableField>
         );
     };
@@ -628,7 +654,7 @@ const PoemDisplay = ({ poemData }) => {
                     clearPoemCache();
                 }}
             >
-                {raw
+                {Boolean(stripP(raw))
                     ? <FormatContent content={raw} />
                     : <em className={styles.addPrompt} style={{ opacity: 0.6 }}>+ Add {label.toLowerCase()}</em>}
             </EditableField>
@@ -1982,92 +2008,174 @@ const PoemDisplay = ({ poemData }) => {
                                     </div>
                                 )}           
 
-                                {poemState.source && poemState.source.length > 0 && (
+                                {((poemState.source && poemState.source.length > 0) || isAdmin) && (
                                     <div className={styles.detailItem}>
                                         <h3>ALLUSION(S)</h3>
-                                        {poemState.source.map((source, idx) => (
-                                            <div key={idx} className={styles.allusionItem}>
-                                                <div><strong>Poet:</strong>
-                                                    {renderAllusionField({ source, idx, field: 'allusionPoet', label: 'Poet', stateKey: 'poet' })}
-                                                </div>
-
-                                                <div><strong>Source:</strong>
-                                                    {(source.entries ?? []).map((en, eIdx) => (
-                                                        <div key={eIdx}>
-                                                            {en.title}
-                                                            {isAdmin ? (
-                                                                <EditableField
-                                                                    pnum={poemState.poemId}
-                                                                    extraPayload={{ honka: source.honka, sourceTitle: en.title, oldOrder: en.order }}
-                                                                    field="allusionOrder"
-                                                                    value={en.order}
-                                                                    label={`Order in ${en.title}`}
-                                                                    onSaved={(f, newValue) => {
-                                                                        updateAllusion(idx, {
-                                                                            entries: source.entries.map((x, i) =>
-                                                                                i === eIdx ? { ...x, order: stripP(newValue) } : x
-                                                                            ),
-                                                                        });
-                                                                        clearPoemCache();
-                                                                    }}
-                                                                >
-                                                                    <span>{en.order || 'N/A'}</span>
-                                                                </EditableField>
-                                                            ) : (
-                                                                en.order && <span> {en.order}</span>
-                                                            )}
+                                        {(poemState.source || []).map((source, idx) => {
+                                            const shownTranslations = source.translation.filter(t => t[0] && t[1]);
+                                            return (
+                                                <div key={source.honka || idx} className={styles.allusionItem} style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+                                                    <div style={{ flex: 1 }}>
+                                                        <div><strong>Original:</strong>
+                                                            {renderAllusionField({ source, idx, field: 'allusionHonka', label: 'Original (kanji)', stateKey: 'honka' })}
                                                         </div>
-                                                    ))}
-                                                </div>
 
-                                                <div><strong>Original:</strong>
-                                                    {renderAllusionField({ source, idx, field: 'allusionHonka', label: 'Original', stateKey: 'honka' })}
-                                                </div>
+                                                        {(isAdmin || source.romaji) && (
+                                                            <div><strong>Romaji:</strong>
+                                                                {renderAllusionField({ source, idx, field: 'allusionRomaji', label: 'Romaji', stateKey: 'romaji' })}
+                                                            </div>
+                                                        )}
 
-                                                <div className={styles.allusionTranslations}>
-                                                    <strong>Translations:</strong>
-                                                    {source.translation.map((trans, tIdx) => (
-                                                        <div key={tIdx} className={styles.translationItem}>
-                                                            <p className={styles.source_translatorName}>{trans[0] + ': '}</p>
-                                                            {isAdmin ? (
-                                                                <EditableField
-                                                                    pnum={poemState.poemId}
-                                                                    extraPayload={{ honka: source.honka, translator: trans[0] }}
-                                                                    field="allusionTranslation"
-                                                                    value={trans[1]}
-                                                                    label={`${trans[0]} translation`}
-                                                                    onSaved={(f, newValue) => {
-                                                                        updateAllusion(idx, {
-                                                                            translation: source.translation.map((t, i) =>
-                                                                                i === tIdx ? [t[0], newValue] : t
-                                                                            ),
-                                                                        });
-                                                                        clearPoemCache();
-                                                                    }}
-                                                                >
-                                                                    <FormatContent content={trans[1]} />
-                                                                </EditableField>
-                                                            ) : (
-                                                                <FormatContent content={trans[1]} />
-                                                            )}
-                                                        </div>
-                                                    ))}
+                                                        {(isAdmin || source.poet) && (
+                                                            <div><strong>Poet:</strong>
+                                                                {renderAllusionField({ source, idx, field: 'allusionPoet', label: 'Poet', stateKey: 'poet', datalistOptions: availablePeople })}
+                                                            </div>
+                                                        )}
+
+                                                        {(isAdmin || (source.entries ?? []).length > 0) && (
+                                                            <div><strong>Source:</strong>
+                                                                {(source.entries ?? []).map((en, eIdx) => (
+                                                                    <div key={eIdx} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                                                        <span>{en.title}</span>
+                                                                        {isAdmin ? (
+                                                                            <>
+                                                                                <EditableField
+                                                                                    pnum={poemState.poemId}
+                                                                                    extraPayload={{ honka: source.honka, sourceTitle: en.title, oldOrder: en.order }}
+                                                                                    field="allusionOrder"
+                                                                                    value={en.order}
+                                                                                    label={`Order in ${en.title}`}
+                                                                                    onSaved={(f, newValue) => {
+                                                                                        updateAllusion(idx, {
+                                                                                            entries: source.entries.map((x, i) =>
+                                                                                                i === eIdx ? { ...x, order: stripP(newValue) } : x
+                                                                                            ),
+                                                                                        });
+                                                                                        clearPoemCache();
+                                                                                    }}
+                                                                                >
+                                                                                    {en.order
+                                                                                        ? <span>{en.order}</span>
+                                                                                        : <em className={styles.addPrompt} style={{ opacity: 0.6 }}>+ add order</em>}
+                                                                                </EditableField>
+                                                                                <DeleteButton
+                                                                                    pnum={poemState.poemId}
+                                                                                    field="allusionSourceDelete"
+                                                                                    extraPayload={{ honka: source.honka, sourceTitle: en.title }}
+                                                                                    title="Remove source"
+                                                                                    onDeleted={reloadPoem}
+                                                                                />
+                                                                            </>
+                                                                        ) : (
+                                                                            en.order && <span>{en.order}</span>
+                                                                        )}
+                                                                    </div>
+                                                                ))}
+                                                                {isAdmin && (
+                                                                    <EditableField
+                                                                        pnum={poemState.poemId}
+                                                                        field="allusionSourceAdd"
+                                                                        extraPayload={{ honka: source.honka }}
+                                                                        value=""
+                                                                        label="Source"
+                                                                        datalistOptions={availableSources}
+                                                                        onSaved={reloadPoem}
+                                                                    >
+                                                                        <em className={styles.addPrompt} style={{ opacity: 0.6 }}>+ add source</em>
+                                                                    </EditableField>
+                                                                )}
+                                                            </div>
+                                                        )}
+
+                                                        {shownTranslations.length > 0 && (
+                                                            <div className={styles.allusionTranslations}>
+                                                                <strong>Translations:</strong>
+                                                                {source.translation.map((trans, tIdx) => {
+                                                                    if (!trans[0] || !trans[1]) return null;
+                                                                    return (
+                                                                        <div key={tIdx} className={styles.translationItem}>
+                                                                            <p className={styles.source_translatorName}>{trans[0] + ': '}</p>
+                                                                            {isAdmin ? (
+                                                                                <EditableField
+                                                                                    pnum={poemState.poemId}
+                                                                                    extraPayload={{ honka: source.honka, translator: trans[0] }}
+                                                                                    field="allusionTranslation"
+                                                                                    value={trans[1]}
+                                                                                    label={`${trans[0]} translation`}
+                                                                                    onSaved={(f, newValue) => {
+                                                                                        updateAllusion(idx, {
+                                                                                            translation: source.translation.map((t, i) =>
+                                                                                                i === tIdx ? [t[0], newValue] : t
+                                                                                            ),
+                                                                                        });
+                                                                                        clearPoemCache();
+                                                                                    }}
+                                                                                >
+                                                                                    <FormatContent content={trans[1]} />
+                                                                                </EditableField>
+                                                                            ) : (
+                                                                                <FormatContent content={trans[1]} />
+                                                                            )}
+                                                                        </div>
+                                                                    );
+                                                                })}
+                                                            </div>
+                                                        )}
+
+                                                        {(isAdmin || stripP(source.notes)) && (
+                                                            <div><strong>Notes:</strong>
+                                                                {renderAllusionField({ source, idx, field: 'allusionNotes', label: 'Notes', stateKey: 'notes', keepHtml: true })}
+                                                            </div>
+                                                        )}
+                                                    </div>
+
+                                                    {isAdmin && (
+                                                        <DeleteButton
+                                                            pnum={poemState.poemId}
+                                                            field="allusionDelete"
+                                                            extraPayload={{ honka: source.honka }}
+                                                            title="Remove allusion"
+                                                            onDeleted={() => {
+                                                                setPoemState(prev => ({
+                                                                    ...prev,
+                                                                    source: prev.source.filter((_, i) => i !== idx),
+                                                                }));
+                                                                clearPoemCache();
+                                                            }}
+                                                        />
+                                                    )}
                                                 </div>
-                                            </div>
-                                        ))}
+                                            );
+                                        })}
+
+                                        {isAdmin && (
+                                            <EditableField
+                                                pnum={poemState.poemId}
+                                                field="allusionAdd"
+                                                value=""
+                                                label="Allusion (Kanji)"
+                                                required
+                                                onSaved={reloadPoem}
+                                            >
+                                                <em className={styles.addPrompt} style={{ opacity: 0.6 }}>+ add allusion</em>
+                                            </EditableField>
+                                        )}
                                     </div>
                                 )}
-
- {poemState.furtherReadings && poemState.furtherReadings.length > 0 && (
-    <div className={styles.detailItem}>
-        <h3>FURTHER READING</h3>
-        {poemState.furtherReadings.map((furtherReading, idx) => (
-            <p key={idx} className={styles.readingText}>
-                {furtherReading.title}
-            </p>
-        ))}
-    </div>
-)}
+                                {poemState.furtherReadings && poemState.furtherReadings.length > 0 && (
+                                    <div className={styles.detailItem}>
+                                        <h3>FURTHER READING</h3>
+                                        {poemState.furtherReadings
+                                            .filter((item, index, self) => 
+                                                index === self.findIndex(t => t.title === item.title)
+                                            )
+                                            .map((furtherReading, idx) => (
+                                                <p key={idx} className={styles.readingText}>
+                                                    {furtherReading.title}
+                                                </p>
+                                            ))}
+                                    </div>
+                                )}
                                     <div className={styles.contributorsSection}>
                                         <h3>CONTRIBUTORS</h3>
                                         <ContributorView
