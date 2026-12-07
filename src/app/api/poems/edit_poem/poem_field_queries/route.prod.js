@@ -341,6 +341,32 @@ async function addInternalAllusion(pnum, target) {
   }
 }
 
+async function updateInternalAllusionEvidence(pnum, targetPnum, value) {
+  const target = htmlToPlain(targetPnum);
+  if (!target) throw new Error('targetPnum is required');
+
+  const session = await getSession();
+  try {
+    const result = await session.run(
+      `MATCH (g:Genji_Poem {pnum: $pnum})-[r:INTERNAL_ALLUSION_TO]->(:Genji_Poem {pnum: $target})
+       SET r.evidence = $value, g.last_updated = datetime()
+       RETURN count(r) AS n`,
+      {
+        pnum: pnum.toString(),
+        target: target.toString(),
+        value: value || null,
+      }
+    );
+
+    if (result.records[0].get('n').toNumber() === 0) {
+      throw new Error('Internal allusion not found');
+    }
+    return { pnum, targetPnum: target, field: 'internalAllusionEvidence', value };
+  } finally {
+    await session.close();
+  }
+}
+
 async function deleteInternalAllusion(pnum, target) {
   if (!target) throw new Error('targetPnum is required');
   const session = await getSession();
@@ -467,7 +493,170 @@ async function updatePoemType(pnum, value) {
     await session.close();
   }
 }
+// Delete these nodes if nothing else points at them (never user accounts)
+const dropIfOrphan = (tx, ids) =>
+  ids.length
+    ? tx.run(
+        `MATCH (n) WHERE elementId(n) IN $ids AND NOT (n)--() AND coalesce(n.is_user,'false') <> 'true'
+         DELETE n`,
+        { ids }
+      )
+    : null;
 
+// Kanji first: creates the Honka (or reuses one with identical text) and links it to the poem.
+async function addAllusion(pnum, value) {
+  const text = htmlToPlain(value);
+  if (!text) throw new Error('Original text cannot be empty');
+
+  const session = await getSession();
+  try {
+    const tx = session.beginTransaction();
+    try {
+      const mine = await tx.run(
+        `MATCH (:Genji_Poem {pnum: $pnum})-[:ALLUDES_TO]->(h:Honka) RETURN h.Honka AS text`,
+        { pnum: pnum.toString() }
+      );
+      if (mine.records.some(r => normalizeWs(r.get('text')) === normalizeWs(text))) {
+        throw new Error('This poem already has that allusion');
+      }
+
+      const found = await tx.run(`MATCH (h:Honka {Honka: $text}) RETURN elementId(h) AS id LIMIT 1`, { text });
+      const res = found.records.length
+        ? await tx.run(
+            `MATCH (g:Genji_Poem {pnum: $pnum})
+             MATCH (h:Honka) WHERE elementId(h) = $id
+             MERGE (g)-[:ALLUDES_TO]->(h)
+             SET g.last_updated = datetime()
+             RETURN count(g) AS n`,
+            { pnum: pnum.toString(), id: found.records[0].get('id') }
+          )
+        : await tx.run(
+            `MATCH (g:Genji_Poem {pnum: $pnum})
+             OPTIONAL MATCH (x:Honka) WHERE x.id =~ 'H[0-9]+'
+             WITH g, coalesce(max(toInteger(substring(x.id, 1))), -1) + 1 AS next
+             CREATE (h:Honka {Honka: $text, id: 'H' + toString(next)})
+             CREATE (g)-[:ALLUDES_TO]->(h)
+             SET g.last_updated = datetime()
+             RETURN count(h) AS n`,
+            { pnum: pnum.toString(), text }
+          );
+      if (res.records[0].get('n').toNumber() === 0) throw new Error(`No poem found with pnum ${pnum}`);
+
+      await tx.commit();
+      return { pnum, field: 'allusionAdd', value: text };
+    } catch (e) {
+      await tx.rollback();
+      throw e;
+    }
+  } finally {
+    await session.close();
+  }
+}
+
+// Unlink from this poem. If no other poem uses the Honka, delete it, its translation
+// nodes, and any poet/source left with no relationships.
+const deleteAllusion = (pnum, honka) =>
+  runAllusionEdit(pnum, honka, async (tx, id) => {
+    await tx.run(
+      `MATCH (:Genji_Poem {pnum: $pnum})-[r:ALLUDES_TO]->(h:Honka) WHERE elementId(h) = $id DELETE r`,
+      { pnum: pnum.toString(), id }
+    );
+    const left = await tx.run(
+      `MATCH (h:Honka) WHERE elementId(h) = $id
+       OPTIONAL MATCH (:Genji_Poem)-[r:ALLUDES_TO]->(h)
+       RETURN count(r) AS n`,
+      { id }
+    );
+    let honkaDeleted = false;
+    if (left.records[0].get('n').toNumber() === 0) {
+      const nb = await tx.run(
+        `MATCH (h:Honka) WHERE elementId(h) = $id
+         OPTIONAL MATCH (p:People)-[:AUTHOR_OF]->(h)
+         OPTIONAL MATCH (h)-[:ANTHOLOGIZED_IN]->(s:Source)
+         RETURN collect(DISTINCT elementId(p)) + collect(DISTINCT elementId(s)) AS ids`,
+        { id }
+      );
+      await tx.run(
+        `MATCH (h:Honka) WHERE elementId(h) = $id
+         OPTIONAL MATCH (h)<-[:TRANSLATION_OF]-(t:Translation)
+         DETACH DELETE t, h`,
+        { id }
+      );
+      await dropIfOrphan(tx, nb.records[0].get('ids'));
+      honkaDeleted = true;
+    }
+    return { pnum, field: 'allusionDelete', deleted: true, honkaDeleted };
+  });
+
+// Poet: set, replace, or clear (empty value). Old poet is removed if it has no other links.
+const updateAllusionPoet = (pnum, honka, value) =>
+  runAllusionEdit(pnum, honka, async (tx, id) => {
+    const name = htmlToPlain(value);
+    const old = await tx.run(
+      `MATCH (p:People)-[:AUTHOR_OF]->(h:Honka) WHERE elementId(h) = $id RETURN elementId(p) AS pid`,
+      { id }
+    );
+    await tx.run(`MATCH (:People)-[r:AUTHOR_OF]->(h:Honka) WHERE elementId(h) = $id DELETE r`, { id });
+    if (name) {
+      await tx.run(
+        `MATCH (h:Honka) WHERE elementId(h) = $id
+         MERGE (p:People {name: $name}) ON CREATE SET p.is_user = 'false'
+         CREATE (p)-[:AUTHOR_OF]->(h)`,
+        { id, name }
+      );
+    }
+    await dropIfOrphan(tx, old.records.map(r => r.get('pid')));
+    return { pnum, field: 'allusionPoet', value: name };
+  });
+
+// Source: pick an existing one or type a new one. Order is set afterwards with allusionOrder.
+const addAllusionSource = (pnum, honka, value) =>
+  runAllusionEdit(pnum, honka, async (tx, id) => {
+    const title = htmlToPlain(value);
+    if (!title) throw new Error('Choose or type a source');
+    await tx.run(
+      `MATCH (h:Honka) WHERE elementId(h) = $id
+       MERGE (s:Source {title: $title})
+       MERGE (h)-[:ANTHOLOGIZED_IN]->(s)`,
+      { id, title }
+    );
+    return { pnum, field: 'allusionSourceAdd', value: title };
+  });
+
+const deleteAllusionSource = (pnum, honka, sourceTitle) =>
+  runAllusionEdit(pnum, honka, async (tx, id) => {
+    if (!sourceTitle) throw new Error('sourceTitle is required');
+    const res = await tx.run(
+      `MATCH (h:Honka)-[r:ANTHOLOGIZED_IN]->(s:Source {title: $title})
+       WHERE elementId(h) = $id
+       WITH r, elementId(s) AS sid
+       DELETE r
+       RETURN sid`,
+      { id, title: sourceTitle }
+    );
+    if (res.records.length === 0) throw new Error('Source entry not found');
+    await dropIfOrphan(tx, res.records.map(r => r.get('sid')));
+    return { pnum, field: 'allusionSourceDelete', deleted: true };
+  });
+
+const updateAllusionRomaji = (pnum, honka, value) =>
+  runAllusionEdit(pnum, honka, async (tx, id) => {
+    const text = htmlToPlain(value);
+    await tx.run(`MATCH (h:Honka) WHERE elementId(h) = $id SET h.Romaji = $text`, { id, text: text || null });
+    return { pnum, field: 'allusionRomaji', value: text };
+  });
+
+// Notes sit on the ALLUDES_TO edge (that's what the page reads)
+const updateAllusionNotes = (pnum, honka, value) =>
+  runAllusionEdit(pnum, honka, async (tx, id) => {
+    const text = htmlToPlain(value) ? String(value).trim() : null;
+    await tx.run(
+      `MATCH (:Genji_Poem {pnum: $pnum})-[n:ALLUDES_TO]->(h:Honka) WHERE elementId(h) = $id SET n.notes = $text`,
+      { pnum: pnum.toString(), id, text }
+    );
+    return { pnum, field: 'allusionNotes', value: text };
+  });
+  
 async function updatePoeticWordField(pnum, pwId, field, value) {
   if (!EDITABLE_PW_FIELDS.includes(field)) {
     throw new Error(`Invalid poetic word field: ${field}`);
@@ -691,7 +880,7 @@ async function updateKigoEvidence(pnum, english, japanese, value) {
           OR ($english = '' AND sw.japanese = $japanese)
        SET r.evidence = $value, g.last_updated = datetime()
        RETURN count(r) AS n`,
-      { pnum: pnum.toString(), english: english || '', japanese: japanese || '', value: cleanEvidence(value) }
+      { pnum: pnum.toString(), english: english || '', japanese: japanese || '', value: value || null }
     );
     if (res.records[0].get('n').toNumber() === 0) throw new Error('Seasonal word not found');
     return { pnum, field: 'kigoEvidence', value };
@@ -794,21 +983,6 @@ const updateAllusionHonka = (pnum, honka, value) =>
     return { pnum, field: 'allusionHonka', value: text };
   });
 
-const updateAllusionPoet = (pnum, honka, value) =>
-  runAllusionEdit(pnum, honka, async (tx, id) => {
-    const name = htmlToPlain(value);
-    if (!name) throw new Error('Poet name cannot be empty');
-    await tx.run(
-      `MATCH (h:Honka) WHERE elementId(h) = $id
-       OPTIONAL MATCH (:People)-[old:AUTHOR_OF]->(h)
-       MERGE (p:People {name: $name})
-       CREATE (p)-[r:AUTHOR_OF]->(h)
-       SET r += CASE WHEN old IS NULL THEN {} ELSE properties(old) END
-       DELETE old`,
-      { id, name }
-    );
-    return { pnum, field: 'allusionPoet', value: name };
-  });
 
 const updateAllusionTranslation = (pnum, honka, translator, value) =>
   runAllusionEdit(pnum, honka, async (tx, id) => {
@@ -896,8 +1070,26 @@ export async function PUT(request) {
       updated = await updateKigoEvidence(pnum, english, japanese, value);
     } else if (field === 'kigoEnglish' || field === 'kigoJapanese') {
       updated = await updateKigoWord(pnum, english, japanese, field, value);
+    } else if (field === 'allusionAdd') {
+      updated = await addAllusion(pnum, value);
+    } else if (field === 'allusionDelete') {
+      updated = await deleteAllusion(pnum, honka);
+    } else if (field === 'allusionSourceAdd') {
+      updated = await addAllusionSource(pnum, honka, value);
     } else if (field === 'internalAllusionEvidence') {
       updated = await updateInternalAllusionEvidence(pnum, targetPnum, value);
+    } else if (field === 'allusionAdd') {
+      updated = await addAllusion(pnum, value);
+    } else if (field === 'allusionDelete') {
+      updated = await deleteAllusion(pnum, honka);
+    } else if (field === 'allusionSourceAdd') {
+      updated = await addAllusionSource(pnum, honka, value);
+    } else if (field === 'allusionSourceDelete') {
+      updated = await deleteAllusionSource(pnum, honka, sourceTitle);
+    } else if (field === 'allusionRomaji') {
+      updated = await updateAllusionRomaji(pnum, honka, value);
+    } else if (field === 'allusionNotes') {
+      updated = await updateAllusionNotes(pnum, honka, value);
     } else if (field === 'deleteTranslation') {
       updated = await deletePoemTranslation(pnum, translator);
     } else if (field === 'poemTranslation') {
