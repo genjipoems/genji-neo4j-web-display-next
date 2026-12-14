@@ -235,14 +235,15 @@ export default function EditableField({
   required = false,
   inputType = 'text',
   extraPayload = {},
-  children
+  children,
+  skipSave = false,
+  autoOpen = false,
+  onClose
 }) {
-  const [isOpen, setIsOpen] = useState(false);
-
+const [isOpen, setIsOpen] = useState(autoOpen);
   const [draft, setDraft] = useState(
     multisel ? getSelectedValues(value) : (value ?? '')
   );
-
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const [showconfirm, setshowconfirm] = useState(false);
@@ -261,25 +262,20 @@ export default function EditableField({
     setIsOpen(true);
   };
 
-  const handleSave = async () => {
-
-    setSaving(true);
-    setError(null);
-    console.log('DEBUG handleSave — field:', field, 'extraPayload:', extraPayload);
-
-    try {
-      await updateScalarField(pnum, field, draft, extraPayload);
-      onSaved(field, draft);
-
-      setIsOpen(false);
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      setSaving(false);
-      setshowconfirm(false);
-    }
-  };
-
+const handleSave = async () => {
+  setSaving(true);
+  setError(null);
+  try {
+    if (!skipSave) await updateScalarField(pnum, field, draft, extraPayload);
+    onSaved(field, draft);
+    setIsOpen(false);
+  } catch (e) {
+    setError(e.message);
+  } finally {
+    setSaving(false);
+    setshowconfirm(false);
+  }
+};
   const isEmptyDraft = () => {
     if (Array.isArray(draft)) return draft.length === 0;
     const plain = String(draft ?? '').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').trim();
@@ -289,6 +285,7 @@ export default function EditableField({
   const handleCancel = () => {
     setDraft(multisel ? getSelectedValues(value) : (value ?? ''));
     setError(null);
+    onClose?.();
     setshowconfirm(false);
     setIsOpen(false);
   };

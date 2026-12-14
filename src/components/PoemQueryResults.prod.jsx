@@ -219,6 +219,7 @@ const PoemDisplay = ({ poemData }) => {
 
     const [availableSources, setAvailableSources] = useState([]);
     const [availablePeople, setAvailablePeople] = useState([]);
+    const [newTransFor, setNewTransFor] = useState(null);
 
     useEffect(() => {
         if (!isAdmin) return;
@@ -2063,7 +2064,10 @@ const PoemDisplay = ({ poemData }) => {
                                                                                     field="allusionSourceDelete"
                                                                                     extraPayload={{ honka: source.honka, sourceTitle: en.title }}
                                                                                     title="Remove source"
-                                                                                    onDeleted={reloadPoem}
+                                                                                    onDeleted={() => {
+                                                                                        updateAllusion(idx, { entries: source.entries.filter((_, i) => i !== eIdx) });
+                                                                                        clearPoemCache();
+                                                                                    }}
                                                                                 />
                                                                             </>
                                                                         ) : (
@@ -2079,15 +2083,19 @@ const PoemDisplay = ({ poemData }) => {
                                                                         value=""
                                                                         label="Source"
                                                                         datalistOptions={availableSources}
-                                                                        onSaved={reloadPoem}
+                                                                        onSaved={(f, newValue) => {
+                                                                            updateAllusion(idx, {
+                                                                                entries: [...(source.entries ?? []), { title: String(newValue).trim(), order: '' }],
+                                                                            });
+                                                                            clearPoemCache();
+                                                                        }}
                                                                     >
                                                                         <em className={styles.addPrompt} style={{ opacity: 0.6 }}>+ add source</em>
                                                                     </EditableField>
                                                                 )}
                                                             </div>
                                                         )}
-
-                                                        {shownTranslations.length > 0 && (
+                                                        {(isAdmin || shownTranslations.length > 0) && (
                                                             <div className={styles.allusionTranslations}>
                                                                 <strong>Translations:</strong>
                                                                 {source.translation.map((trans, tIdx) => {
@@ -2116,9 +2124,64 @@ const PoemDisplay = ({ poemData }) => {
                                                                             ) : (
                                                                                 <FormatContent content={trans[1]} />
                                                                             )}
+                                                                            {isAdmin && (
+                                                                                <DeleteButton
+                                                                                    pnum={poemState.poemId}
+                                                                                    field="allusionTranslationDelete"
+                                                                                    extraPayload={{ honka: source.honka, translator: trans[0] }}
+                                                                                    title="Remove translation"
+                                                                                    onDeleted={() => {
+                                                                                        updateAllusion(idx, {
+                                                                                            translation: source.translation.filter((_, i) => i !== tIdx),
+                                                                                        });
+                                                                                        clearPoemCache();
+                                                                                    }}
+                                                                                />
+                                                                            )}
                                                                         </div>
                                                                     );
                                                                 })}
+
+                                                                {isAdmin && (
+                                                                    <>
+                                                                        <EditableField
+                                                                            pnum={poemState.poemId}
+                                                                            field="allusionTranslatorPick"
+                                                                            value=""
+                                                                            label="Translator"
+                                                                            datalistOptions={availablePeople.filter(
+                                                                                n => !source.translation.some(([who, txt]) => who === n && txt)
+                                                                            )}
+                                                                            skipSave
+                                                                            onSaved={(f, name) => setNewTransFor({ honka: source.honka, translator: String(name).trim() })}
+                                                                        >
+                                                                            <em className={styles.addPrompt} style={{ opacity: 0.6 }}>+ add translation</em>
+                                                                        </EditableField>
+
+                                                                        {newTransFor?.honka === source.honka && newTransFor.translator && (
+                                                                            <EditableField
+                                                                                key={newTransFor.translator}
+                                                                                pnum={poemState.poemId}
+                                                                                field="allusionTranslationAdd"
+                                                                                extraPayload={{ honka: source.honka, translator: newTransFor.translator }}
+                                                                                value=""
+                                                                                label={`${newTransFor.translator} translation`}
+                                                                                required
+                                                                                autoOpen
+                                                                                onClose={() => setNewTransFor(null)}
+                                                                                onSaved={(f, newValue) => {
+                                                                                    updateAllusion(idx, {
+                                                                                        translation: [...source.translation.filter(t => t[0] && t[1]), [newTransFor.translator, newValue]],
+                                                                                    });
+                                                                                    setNewTransFor(null);
+                                                                                    clearPoemCache();
+                                                                                }}
+                                                                            >
+                                                                                <span />
+                                                                            </EditableField>
+                                                                        )}
+                                                                    </>
+                                                                )}
                                                             </div>
                                                         )}
 
@@ -2155,7 +2218,17 @@ const PoemDisplay = ({ poemData }) => {
                                                 value=""
                                                 label="Allusion (Kanji)"
                                                 required
-                                                onSaved={reloadPoem}
+                                                onSaved={(f, newValue) => {
+                                                    const honka = stripP(newValue).replace(/\s+/g, ' ');
+                                                    setPoemState(prev => ({
+                                                        ...prev,
+                                                        source: [...prev.source, {
+                                                            id: prev.source.length, honka, source: '', romaji: '', poet: '',
+                                                            order: '', translation: [], notes: '', sourceList: [], entries: [],
+                                                        }],
+                                                    }));
+                                                    clearPoemCache();
+                                                }}
                                             >
                                                 <em className={styles.addPrompt} style={{ opacity: 0.6 }}>+ add allusion</em>
                                             </EditableField>
@@ -2321,7 +2394,7 @@ const PoemDisplay = ({ poemData }) => {
                                 onTranslatorSaved={saveTranslation}
                                 onTranslatorDeleted={removeTranslation}
                                 onTranslatorsChanged={loadTranslators}
-                                onUserTranslationSubmitted={() => setUserTranslationRefresh(value => value + 1)}
+                                //onUserTranslationSubmitted={() => setUserTranslationRefresh(value => value + 1)}
                             />
                         </div>
                         <div className={styles.translationMeta}>

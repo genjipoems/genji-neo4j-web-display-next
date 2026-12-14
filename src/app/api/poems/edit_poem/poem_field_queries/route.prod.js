@@ -553,6 +553,24 @@ async function addAllusion(pnum, value) {
   }
 }
 
+const deleteAllusionTranslation = (pnum, honka, translator) =>
+  runAllusionEdit(pnum, honka, async (tx, id) => {
+    if (!translator) throw new Error('translator is required');
+
+    const res = await tx.run(
+      `MATCH (h:Honka)<-[:TRANSLATION_OF]-(t:Translation)<-[:TRANSLATOR_OF]-(p:People {name: $translator})
+       WHERE elementId(h) = $id
+       WITH collect(t) AS ts, collect(DISTINCT elementId(p)) AS pids
+       FOREACH (x IN ts | DETACH DELETE x)
+       RETURN size(ts) AS n, pids`,
+      { id, translator }
+    );
+    if (res.records[0].get('n').toNumber() === 0) {
+      throw new Error(`No translation by ${translator} found`);
+    }
+    await dropIfOrphan(tx, res.records[0].get('pids'));
+    return { pnum, field: 'allusionTranslationDelete', deleted: true };
+  });
 // Unlink from this poem. If no other poem uses the Honka, delete it, its translation
 // nodes, and any poet/source left with no relationships.
 const deleteAllusion = (pnum, honka) =>
@@ -587,7 +605,33 @@ const deleteAllusion = (pnum, honka) =>
     }
     return { pnum, field: 'allusionDelete', deleted: true, honkaDeleted };
   });
+const addAllusionTranslation = (pnum, honka, translator, value) =>
+  runAllusionEdit(pnum, honka, async (tx, id) => {
+    const name = htmlToPlain(translator);
+    const text = htmlToPlain(value);
+    if (!name) throw new Error('Translator is required');
+    if (!text) throw new Error('Please enter a translation');
 
+    const dup = await tx.run(
+      `MATCH (h:Honka)<-[:TRANSLATION_OF]-(:Translation)<-[:TRANSLATOR_OF]-(:People {name: $name})
+       WHERE elementId(h) = $id
+       RETURN count(h) AS n`,
+      { id, name }
+    );
+    if (dup.records[0].get('n').toNumber() > 0) {
+      throw new Error(`${name} already has a translation for this allusion`);
+    }
+
+    await tx.run(
+      `MATCH (h:Honka) WHERE elementId(h) = $id
+       MERGE (p:People {name: $name}) ON CREATE SET p.is_user = 'false'
+       CREATE (t:Translation {translation: $text})
+       CREATE (t)-[:TRANSLATION_OF]->(h)
+       CREATE (p)-[:TRANSLATOR_OF]->(t)`,
+      { id, name, text: String(value).trim() }
+    );
+    return { pnum, field: 'allusionTranslationAdd', value: text };
+  });
 // Poet: set, replace, or clear (empty value). Old poet is removed if it has no other links.
 const updateAllusionPoet = (pnum, honka, value) =>
   runAllusionEdit(pnum, honka, async (tx, id) => {
@@ -1078,20 +1122,20 @@ export async function PUT(request) {
       updated = await addAllusionSource(pnum, honka, value);
     } else if (field === 'internalAllusionEvidence') {
       updated = await updateInternalAllusionEvidence(pnum, targetPnum, value);
-    } else if (field === 'allusionAdd') {
-      updated = await addAllusion(pnum, value);
-    } else if (field === 'allusionDelete') {
-      updated = await deleteAllusion(pnum, honka);
-    } else if (field === 'allusionSourceAdd') {
-      updated = await addAllusionSource(pnum, honka, value);
     } else if (field === 'allusionSourceDelete') {
       updated = await deleteAllusionSource(pnum, honka, sourceTitle);
     } else if (field === 'allusionRomaji') {
       updated = await updateAllusionRomaji(pnum, honka, value);
+    } else if (field === 'allusionTranslationAdd') {
+      updated = await addAllusionTranslation(pnum, honka, translator, value);
     } else if (field === 'allusionNotes') {
       updated = await updateAllusionNotes(pnum, honka, value);
     } else if (field === 'deleteTranslation') {
       updated = await deletePoemTranslation(pnum, translator);
+    } else if (field === 'allusionSourceChange') {
+      updated = await changeAllusionSource(pnum, honka, sourceTitle, value);
+    } else if (field === 'allusionTranslationDelete') {
+      updated = await deleteAllusionTranslation(pnum, honka, translator);
     } else if (field === 'poemTranslation') {
       updated = await upsertPoemTranslation(pnum, translator, value);
     } else if (field === 'allusionTranslation') {
